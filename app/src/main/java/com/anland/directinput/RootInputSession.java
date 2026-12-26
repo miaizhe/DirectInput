@@ -1,0 +1,179 @@
+package com.anland.directinput;
+
+import android.content.Context;
+import android.os.Handler;
+import android.os.Looper;
+import android.os.SystemClock;
+import android.util.Log;
+
+import java.io.BufferedReader;
+import java.io.IOException;
+import java.io.InputStreamReader;
+import java.io.OutputStream;
+import java.nio.charset.StandardCharsets;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+
+/**
+ * Owns one root helper process (libinputdirect.so).
+ *
+ * <p>Safety mirrors Anland's input_grab design:
+ * <ul>
+ *   <li>closing the stdin pipe makes the helper see EOF and release its
+ *       EVIOCGRAB immediately — the kernel also closes the fd if this process
+ *       is killed;</li>
+ *   <li>a heartbeat byte is written once a second while the process lives, and
+ *       the helper releases everything after 6 s of silence;</li>
+ *   <li>the helper also watches the emergency VolUp+VolDown chord itself;</li>
+ *   <li>a random session token lets a delayed stop kill only this session.</li>
+ * </ul>
+ */
+final class RootInputSession {
+    private static final String TAG = "DirectInput";
+    private static final long HEARTBEAT_MS = 1000;
+
+    interface Listener {
+        /** Protocol lines from helper: READY n / DEV ... / ERROR ... / BYE ... */
+        void onHelperLine(String line);
+        /** Fired exactly once when the session ends. */
+        void onEnded(String reason);
+    }
+
+    private final Handler main = new Handler(Looper.getMainLooper());
+    private final AtomicBoolean finished = new AtomicBoolean(false);
+
+    private Process process;
+    private volatile boolean stopping;
+    private Thread reader;
+    private Thread heartbeat;
+    private String token;
+    private Listener listener;
+
+    boolean start(Context context, boolean filterSystemKeys, Listener listener) {
+        if (process != null)
+            return true;
+        this.listener = listener;
+        String helper = context.getApplicationInfo().nativeLibraryDir + "/libinputdirect.so";
+        token = Long.toHexString(SystemClock.elapsedRealtimeNanos())
+                + Integer.toHexString(System.identityHashCode(this));
+        StringBuilder cmd = new StringBuilder();
+        cmd.append(Su.quote(helper))
+                .append(" dinput_token=").append(token);
+        if (filterSystemKeys)
+            cmd.append(" --filter-system");
+
+        try {
+            process = new ProcessBuilder("su", "-c", cmd.toString())
+                    .redirectErrorStream(true)
+                    .start();
+        } catch (IOException e) {
+            Log.w(TAG, "su unavailable: " + e);
+            process = null;
+            return false;
+        }
+
+        final Process p = process;
+        reader = new Thread(() -> readLoop(p), "direct-input-helper-out");
+        reader.setDaemon(true);
+        reader.start();
+
+        heartbeat = new Thread(() -> heartbeatLoop(p), "direct-input-heartbeat");
+        heartbeat.setDaemon(true);
+        heartbeat.start();
+        return true;
+    }
+
+    private void readLoop(Process p) {
+        String reason = "peer_gone";
+        try (BufferedReader br = new BufferedReader(new InputStreamReader(
+                p.getInputStream(), StandardCharsets.UTF_8))) {
+            String line;
+            while ((line = br.readLine()) != null) {
+                if (line.startsWith("BYE")) {
+                    reason = line;
+                }
+                if (!stopping) {
+                    final String l = line;
+                    main.post(() -> {
+                        if (listener != null && !stopping)
+                            listener.onHelperLine(l);
+                    });
+                }
+            }
+        } catch (IOException e) {
+            reason = "io:" + e.getMessage();
+        }
+        try {
+            p.waitFor(2, TimeUnit.SECONDS);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
+        if (stopping)
+            reason = "stopped";
+        finish(reason);
+    }
+
+    private void heartbeatLoop(Process p) {
+        OutputStream out = p.getOutputStream();
+        byte[] beat = {0x01};
+        while (!stopping && p.isAlive()) {
+            try {
+                Thread.sleep(HEARTBEAT_MS);
+            } catch (InterruptedException e) {
+                return;
+            }
+            if (stopping || !p.isAlive())
+                return;
+            try {
+                out.write(beat);
+                out.flush();
+            } catch (IOException e) {
+                return;
+            }
+        }
+    }
+
+    private void finish(String reason) {
+        if (!finished.compareAndSet(false, true))
+            return;
+        final Listener l = listener;
+        main.post(() -> {
+            if (l != null)
+                l.onEnded(reason);
+        });
+    }
+
+    /** Ask the helper to exit and wait; a last-resort kill catches a wedged su. */
+    void stop() {
+        if (process == null)
+            return;
+        stopping = true;
+        final Process p = process;
+        try {
+            p.getOutputStream().close();
+        } catch (IOException ignored) {
+        }
+        Thread cleanup = new Thread(() -> {
+            try {
+                if (!p.waitFor(1200, TimeUnit.MILLISECONDS)) {
+                    p.destroy();
+                    if (!p.waitFor(800, TimeUnit.MILLISECONDS))
+                        p.destroyForcibly();
+                }
+            } catch (InterruptedException e) {
+                p.destroyForcibly();
+            }
+            if (p.isAlive()) {
+                String pattern = "[d]input_token=" + token;
+                Su.run("pkill -f " + Su.quote(pattern), 1500);
+            }
+        }, "direct-input-stop");
+        cleanup.setDaemon(true);
+        cleanup.start();
+        finish("stopped");
+    }
+
+    boolean isRunning() {
+        return process != null && process.isAlive() && !stopping;
+    }
+}

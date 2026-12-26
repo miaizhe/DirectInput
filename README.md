@@ -1,0 +1,127 @@
+# 键鼠直通（DirectInput）
+
+独立 Android 应用（设计参考 Anland 的沉浸模式 `ImmersiveMode` / `InputGrab` / `jni/input_grab.c`）：
+把物理键盘、鼠标**直接交给指定的应用**，支持在列表中自定义**多个**目标应用，
+并提供 **Root** 与 **LSPosed** 两种能力。
+
+## 功能
+
+- 在应用内维护目标应用列表（可从已安装应用选择，也可手动输入包名），可添加多个。
+- 通过无障碍服务监听前台应用切换：
+  - 进入目标应用：自动接管物理键盘/鼠标；
+  - 离开目标应用、切到其他应用、息屏或点击通知栏“停止”：立即归还输入。
+- **Root 模式**（`libinputdirect.so`，参考 Anland `input_grab.c`）：
+  - 在 root 上下文打开 `/dev/input/event*`，识别键盘和相对鼠标；
+  - 对物理设备执行 `EVIOCGRAB` 独占抓取，使 Android 系统不再收到原始事件；
+  - 通过 `/dev/uinput` 创建干净的虚拟键盘/鼠标，把抓取到的事件过滤后转发给 Android；
+  - 可选过滤 `Home / Recents / Search` 等系统导航键，避免系统劫持按键；
+  - 重连/热插拔：每 2 秒重新扫描，自动抓取新接入的蓝牙/无线键鼠；
+  - 安全退出：stdin 心跳管道 EOF、6 秒无心跳、音量加+音量减应急组合、进程被杀（内核自动释放 grab）、通知栏停止；
+  - 退出时主动发送按键/鼠标按钮释放事件，避免按键卡住。
+- **LSPosed 模式**（同一 APK 内，`xposed_init` 指向 `DirectInputHook`）：
+  - 读取 `/data/adb/direct_input/config.json`（应用通过 Root 发布）；
+  - Hook `system_server` 的 `PhoneWindowManager.interceptKeyBeforeQueueing` 与
+    `interceptKeyBeforeDispatching`；
+  - 当目标应用窗口获得焦点时：跳过系统对按键的消费，将按键直接放行给目标应用；
+  - 电源键始终保留给 Android，作为安全兜底。
+- LSPosed 检测：Hook 初始化后写 `/data/system/direct_input_lsp_alive`，应用通过 Root 读取并显示状态。
+
+## 目录结构
+
+```
+DirectInput/
+├── app/src/main/
+│   ├── AndroidManifest.xml          # 普通应用 + LSPosed 模块（同一 APK）
+│   ├── assets/xposed_init           # LSPosed 入口类
+│   ├── java/com/anland/directinput/
+│   │   ├── MainActivity.java        # 配置界面：目标应用、开关、状态
+│   │   ├── Prefs.java               # 偏好设置 + 发布 config.json 给 LSPosed
+│   │   ├── Su.java                  # 有界 root 命令执行
+│   │   ├── RootInputSession.java    # 启动/心跳/停止 root helper
+│   │   ├── DirectInputService.java  # 前台服务、通知栏、息屏释放
+│   │   ├── DirectInputController.java # 前台应用 → 引擎切换协调
+│   │   ├── ForegroundAccessibilityService.java # 前台应用监测
+│   │   └── xposed/
+│   │       ├── DirectInputHook.java # PhoneWindowManager hooks
+│   │       ├── HookConfig.java      # 读取 /data/adb/direct_input/config.json
+│   │       └── ForegroundResolver.java # 反射获取当前焦点窗口包名
+│   ├── jni/
+│   │   ├── input_direct.c           # Root helper: EVIOCGRAB + uinput
+│   │   └── CMakeLists.txt
+│   ├── res/xml/accessibility_service_config.xml
+│   └── res/values/strings.xml
+├── build.gradle / settings.gradle
+└── gradlew
+```
+
+## 构建
+
+需要 Android SDK（compileSdk 36）、NDK 和 JDK 17：
+
+```bash
+# 在仓库根目录执行；Release APK 需要签名，CI 中注入 debug keystore
+./gradlew :app:assembleRelease
+# APK: app/build/outputs/apk/release/app-release.apk
+```
+
+也可以通过 GitHub Actions 编译：`.github/workflows/build.yml` 会在推送代码或手动触发
+`workflow_dispatch` 后自动构建 **Release** APK（使用 debug keystore 签名），并上传
+artifact `DirectInput`（`DirectInput-release.apk`）。推送 tag 时会创建 GitHub Release
+并附加该 APK。
+
+`app/build.gradle` 中：
+- `useLegacyPackaging = true` 让 Android 把 `libinputdirect.so` 解压为可执行文件，`su -c` 才能直接运行；
+- `compileOnly 'de.robv.android.xposed:api:82'` 仅编译期引用 Xposed API。
+
+## 使用
+
+1. 安装 APK，打开“键鼠直通”。
+2. 授予通知权限；点击“检测 Root”，在 Root 管理器（Magisk / KernelSU / APatch）中允许本应用。
+3. 在系统设置中启用本应用的**无障碍服务**：
+   `键鼠直通 · 前台应用监测`（用于识别前台应用）。
+4. 关闭“键鼠直通”下方的总开关前，先在“目标应用”里添加需要直通键鼠的应用。
+5. 若使用 LSPosed 增强：
+   - 在 LSPosed 管理器中启用本模块（与应用是同一个 APK）；
+   - 重启设备；
+   - 打开应用，“LSPosed 模块”状态应显示“可用”。
+6. 打开任一目标应用：
+   - 通知栏显示“键鼠直通已开启”；
+   - 物理键盘、鼠标被 `EVIOCGRAB` 抓取并通过虚拟设备转发给该应用；
+   - 如启用了 LSPosed 增强，系统按键拦截被跳过，Home/Recents/音量等按键直接交给目标应用。
+7. 退出方式：
+   - 切到其他应用 / 回到桌面（无障碍服务检测到前台变化）；
+   - 同时按住 **音量加 + 音量减**；
+   - 点击通知栏“停止”；
+   - 息屏或关闭无障碍服务也会自动释放。
+
+## Root 与 LSPosed 配置同步
+
+应用每次修改开关/目标列表都会在后台通过 Root 写入：
+
+```
+/data/adb/direct_input/config.json
+/data/local/tmp/direct_input/config.json（备用）
+```
+
+格式：
+
+```json
+{"version":1,"enabled":true,"root":true,"lsp":true,
+ "blockSystemKeys":true,"targets":["com.example.game"]}
+```
+
+LSPosed Hook 每秒最多检查一次文件变化，读取失败/半写入时保留上一份有效配置，不会把系统进程搞崩。
+
+## 说明与限制
+
+- Root helper 启动时创建两个 uinput 设备：`DirectInput Virtual Keyboard` 和
+  `DirectInput Virtual Mouse`；如果内核未开启 uinput 或 SELinux 拒绝 root 访问 `/dev/uinput`，
+  helper 会输出 `ERROR uinput`，此时 Root 模式不可用（可改用 LSPosed 模式或检查 root 策略）。
+- 为避免触摸手势冲突，当前只抓取键盘和相对鼠标，不抓触摸屏/触控板；可用 `--filter-system`
+  过滤 Home / Recents / Search / Assistant 等系统键（默认在应用内开启）。
+- LSPosed Hook 依赖 `com.android.server.policy.PhoneWindowManager` 类及
+  `WindowManagerService.mCurrentFocus` 结构，AOSP 与大多数类原生 ROM 可用；
+  深度定制 ROM（类名/字段不同）可能需要在 `ForegroundResolver` / `DirectInputHook` 中适配。
+- 无障碍服务必须保持启用，否则无法自动感知目标应用切换；Root helper 本身仍受心跳、
+  应急组合键、通知栏停止与进程退出自动释放保护。
+- 安全提示：本应用会独占物理键盘/鼠标，请务必保留息屏、音量加+音量减和通知栏停止等退出路径。

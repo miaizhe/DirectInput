@@ -1,0 +1,151 @@
+package com.anland.directinput;
+
+import android.content.Context;
+import android.content.SharedPreferences;
+
+import org.json.JSONArray;
+import org.json.JSONObject;
+
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.LinkedHashSet;
+import java.util.Set;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+
+/**
+ * Settings shared by the app process and the LSPosed module.
+ *
+ * <p>The app owns the UI preferences; a sanitized JSON copy is written to
+ * /data/adb/direct_input/config.json through root so the system_server hook can
+ * read the same target list without touching the app's private data directory.
+ */
+final class Prefs {
+    static final String NAME = "direct_input";
+    static final String KEY_ENABLED = "enabled";
+    static final String KEY_ROOT = "root_enabled";
+    static final String KEY_LSP = "lsp_enabled";
+    static final String KEY_BLOCK_SYSTEM = "block_system_keys";
+    static final String KEY_TARGETS = "targets";
+
+    static final String CONFIG_DIR = "/data/adb/direct_input";
+    static final String CONFIG_PATH = CONFIG_DIR + "/config.json";
+    static final String CONFIG_FALLBACK = "/data/local/tmp/direct_input/config.json";
+
+    /** Android-free singleton executor: publishes coalesce onto one thread. */
+    private static final ExecutorService PUBLISHER = Executors.newSingleThreadExecutor(r -> {
+        Thread t = new Thread(r, "direct-input-publish");
+        t.setDaemon(true);
+        return t;
+    });
+
+    private final SharedPreferences sp;
+
+    Prefs(Context context) {
+        this.sp = context.getApplicationContext()
+                .getSharedPreferences(NAME, Context.MODE_PRIVATE);
+    }
+
+    boolean enabled() {
+        return sp.getBoolean(KEY_ENABLED, false);
+    }
+
+    void setEnabled(boolean value) {
+        sp.edit().putBoolean(KEY_ENABLED, value).apply();
+    }
+
+    boolean rootEnabled() {
+        return sp.getBoolean(KEY_ROOT, true);
+    }
+
+    void setRootEnabled(boolean value) {
+        sp.edit().putBoolean(KEY_ROOT, value).apply();
+    }
+
+    boolean lspEnabled() {
+        return sp.getBoolean(KEY_LSP, true);
+    }
+
+    void setLspEnabled(boolean value) {
+        sp.edit().putBoolean(KEY_LSP, value).apply();
+    }
+
+    boolean blockSystemKeys() {
+        return sp.getBoolean(KEY_BLOCK_SYSTEM, true);
+    }
+
+    void setBlockSystemKeys(boolean value) {
+        sp.edit().putBoolean(KEY_BLOCK_SYSTEM, value).apply();
+    }
+
+    Set<String> targets() {
+        Set<String> stored = sp.getStringSet(KEY_TARGETS, null);
+        if (stored == null)
+            return new LinkedHashSet<>();
+        return new LinkedHashSet<>(stored);
+    }
+
+    void addTarget(String pkg) {
+        Set<String> next = targets();
+        if (!next.add(pkg))
+            return;
+        saveTargets(next);
+    }
+
+    void removeTarget(String pkg) {
+        Set<String> next = targets();
+        if (!next.remove(pkg))
+            return;
+        saveTargets(next);
+    }
+
+    private void saveTargets(Set<String> targets) {
+        sp.edit().putStringSet(KEY_TARGETS, new LinkedHashSet<>(targets)).apply();
+    }
+
+    /** Current state as the JSON consumed by the LSPosed module. */
+    String configJson() {
+        try {
+            JSONObject root = new JSONObject();
+            root.put("version", 1);
+            root.put("enabled", enabled());
+            root.put("root", rootEnabled());
+            root.put("lsp", lspEnabled());
+            root.put("blockSystemKeys", blockSystemKeys());
+            ArrayList<String> sorted = new ArrayList<>(targets());
+            Collections.sort(sorted);
+            JSONArray array = new JSONArray();
+            for (String pkg : sorted)
+                array.put(pkg);
+            root.put("targets", array);
+            return root.toString();
+        } catch (Exception e) {
+            // JSONObject only throws on impossible states for these value types.
+            return "{\"version\":1,\"enabled\":false,\"lsp\":false,\"targets\":[]}";
+        }
+    }
+
+    /** Fire-and-forget publish used by every preference change. */
+    static void publishAsync(Context context) {
+        final Context app = context.getApplicationContext();
+        final String json = new Prefs(app).configJson();
+        PUBLISHER.execute(() -> writeConfig(json));
+    }
+
+    /** Blocking publish for the explicit "re-publish" button and tests. */
+    static boolean publishSync(Context context) {
+        return writeConfig(new Prefs(context).configJson());
+    }
+
+    static boolean writeConfig(String json) {
+        // Use stdin for the JSON so no quoting/escaping ever reaches a shell.
+        String command = "mkdir -p " + CONFIG_DIR + " /data/local/tmp/direct_input"
+                + " && cat > " + CONFIG_PATH + ".tmp"
+                + " && chmod 644 " + CONFIG_PATH + ".tmp"
+                + " && mv " + CONFIG_PATH + ".tmp " + CONFIG_PATH
+                + " && cp " + CONFIG_PATH + " " + CONFIG_FALLBACK;
+        Su.Result result = Su.runWithStdin(command,
+                (json + "\n").getBytes(java.nio.charset.StandardCharsets.UTF_8), 5000);
+        return !result.timedOut && result.exitCode == 0;
+    }
+}

@@ -1,0 +1,632 @@
+/*
+ * inputdirect -- root helper behind "keyboard/mouse directly to a chosen app".
+ *
+ * Modelled on Anland's input_grab.c:
+ *   - the app cannot open /dev/input or /dev/uinput, so it launches this ELF
+ *     through `su -c`; the helper opens the physical devices in the root
+ *     context, takes an exclusive EVIOCGRAB on keyboards and relative mice,
+ *     and creates a clean virtual keyboard/mouse through /dev/uinput;
+ *   - grabbed events are replayed into the virtual devices, so Android sees
+ *     only the clean virtual pair and the focused target app receives them;
+ *   - an optional --filter-system drops Home / Recents / Search style keys
+ *     before replay, keeping Android's navigation out of the target app;
+ *   - safety hatches:
+ *       1. EVIOCGRAB hangs off the open file description: closing the helper
+ *          (crash / SIGKILL) releases every grab in the kernel;
+ *       2. stdin is a heartbeat pipe; EOF or 6 s of silence releases all grabs;
+ *       3. holding Volume Up + Volume Down on any keyboard/volume node exits;
+ *       4. held keys/buttons are explicitly released on exit so nothing stays
+ *          stuck in the target app;
+ *       5. the helper never reads its own virtual devices (name/vendor filter).
+ *
+ *   usage: libinputdirect.so [--filter-system] [dinput_token=<token>]
+ *   stdout protocol: READY <count> / ERROR <reason> / BYE <reason>
+ */
+#define _GNU_SOURCE
+#include <dirent.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <limits.h>
+#include <linux/input.h>
+#include <linux/uinput.h>
+#include <poll.h>
+#include <signal.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/ioctl.h>
+#include <sys/time.h>
+#include <time.h>
+#include <unistd.h>
+
+#ifdef __ANDROID__
+#include <android/log.h>
+#define TAG "DirectInputHelper"
+#define LOGI(...) __android_log_print(ANDROID_LOG_INFO, TAG, __VA_ARGS__)
+#define LOGE(...) __android_log_print(ANDROID_LOG_ERROR, TAG, __VA_ARGS__)
+#else
+#define LOGI(...) ((void)0)
+#define LOGE(...) ((void)0)
+#endif
+
+#define BITS_PER_LONG (8 * (int)sizeof(unsigned long))
+#define NBITS(x) ((((x) - 1) / BITS_PER_LONG) + 1)
+#define TEST_BIT(bit, arr) \
+    (((arr)[(bit) / BITS_PER_LONG] >> ((bit) % BITS_PER_LONG)) & 1UL)
+#define MAX_DEVICES 32
+#define MAX_WATCHERS 16
+#define HEARTBEAT_TIMEOUT_MS 6000
+#define RESCAN_INTERVAL_MS 2000
+#define POLL_SLICE_MS 250
+#define EVENT_BATCH 64
+
+#define VIRTUAL_VENDOR 0x1d1a
+#define VIRTUAL_PRODUCT_KBD 0x0001
+#define VIRTUAL_PRODUCT_MOUSE 0x0002
+#define VIRTUAL_NAME_KBD "DirectInput Virtual Keyboard"
+#define VIRTUAL_NAME_MOUSE "DirectInput Virtual Mouse"
+
+struct dev_entry {
+    int fd;
+    char path[64];
+    char name[128];
+    bool keyboard;
+    bool mouse;
+    int active_target; /* -1 none, 0 keyboard, 1 mouse */
+};
+
+struct watch_entry {
+    int fd;
+    char path[64];
+};
+
+static struct dev_entry g_devs[MAX_DEVICES];
+static int g_ndevs;
+static struct watch_entry g_watches[MAX_WATCHERS];
+static int g_nwatches;
+
+static int g_kbd_fd = -1;
+static int g_mouse_fd = -1;
+static bool g_filter_system;
+static volatile sig_atomic_t g_quit;
+static volatile sig_atomic_t g_got_signal;
+
+static unsigned long g_key_down[NBITS(KEY_MAX)];
+static bool g_vol_up_down;
+static bool g_vol_down_down;
+
+static long now_ms(void)
+{
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (long)ts.tv_sec * 1000L + ts.tv_nsec / 1000000L;
+}
+
+static void on_signal(int sig)
+{
+    (void)sig;
+    g_got_signal = 1;
+    g_quit = 1;
+}
+
+static bool is_pointer_button(int code)
+{
+    return code >= BTN_MOUSE && code <= BTN_TASK;
+}
+
+static bool is_keyboard_keyset(const unsigned long *keys)
+{
+    static const int letters[] = {
+        KEY_Q, KEY_W, KEY_E, KEY_R, KEY_T, KEY_Y, KEY_U, KEY_I, KEY_O, KEY_P,
+        KEY_A, KEY_S, KEY_D, KEY_F, KEY_G, KEY_H, KEY_J, KEY_K, KEY_L,
+        KEY_Z, KEY_X, KEY_C, KEY_V, KEY_B, KEY_N, KEY_M,
+    };
+    int count = 0;
+    for (size_t i = 0; i < sizeof(letters) / sizeof(letters[0]); i++) {
+        if (TEST_BIT(letters[i], keys))
+            count++;
+    }
+    return count >= 20 && TEST_BIT(KEY_ENTER, keys);
+}
+
+static bool is_mouse_device(const unsigned long *relbits, const unsigned long *keys)
+{
+    return TEST_BIT(REL_X, relbits) && TEST_BIT(REL_Y, relbits)
+            && TEST_BIT(BTN_LEFT, keys);
+}
+
+static bool is_system_key(int code)
+{
+    switch (code) {
+    case KEY_HOME:
+    case KEY_HOMEPAGE:
+    case KEY_APPSELECT:
+    case KEY_SEARCH:
+#ifdef KEY_ASSISTANT
+    case KEY_ASSISTANT:
+#endif
+        return true;
+    default:
+        return false;
+    }
+}
+
+static bool path_known(const char *path)
+{
+    for (int i = 0; i < g_ndevs; i++) {
+        if (strcmp(g_devs[i].path, path) == 0)
+            return true;
+    }
+    for (int i = 0; i < g_nwatches; i++) {
+        if (strcmp(g_watches[i].path, path) == 0)
+            return true;
+    }
+    return false;
+}
+
+static int create_uinput(const char *name, bool keyboard)
+{
+    int fd = open("/dev/uinput", O_WRONLY | O_NONBLOCK | O_CLOEXEC);
+    if (fd < 0) {
+        LOGE("open /dev/uinput failed: %s", strerror(errno));
+        return -1;
+    }
+    if (ioctl(fd, UI_SET_EVBIT, EV_SYN) < 0)
+        goto fail;
+    if (ioctl(fd, UI_SET_EVBIT, EV_KEY) < 0)
+        goto fail;
+
+    if (keyboard) {
+        ioctl(fd, UI_SET_EVBIT, EV_LED);
+        for (int code = 1; code <= KEY_MAX; code++)
+            ioctl(fd, UI_SET_KEYBIT, code);
+    } else {
+        if (ioctl(fd, UI_SET_EVBIT, EV_REL) < 0)
+            goto fail;
+        static const int rels[] = {
+            REL_X, REL_Y, REL_WHEEL, REL_HWHEEL,
+#ifdef REL_WHEEL_HI_RES
+            REL_WHEEL_HI_RES,
+#endif
+#ifdef REL_HWHEEL_HI_RES
+            REL_HWHEEL_HI_RES,
+#endif
+            REL_MISC,
+        };
+        for (size_t i = 0; i < sizeof(rels) / sizeof(rels[0]); i++)
+            ioctl(fd, UI_SET_RELBIT, rels[i]);
+        for (int code = BTN_MOUSE; code <= BTN_TASK; code++)
+            ioctl(fd, UI_SET_KEYBIT, code);
+        for (int code = BTN_0; code <= BTN_9; code++)
+            ioctl(fd, UI_SET_KEYBIT, code);
+    }
+
+    struct uinput_setup setup;
+    memset(&setup, 0, sizeof(setup));
+    strncpy(setup.name, name, UINPUT_MAX_NAME_SIZE - 1);
+    setup.id.bustype = BUS_USB;
+    setup.id.vendor = VIRTUAL_VENDOR;
+    setup.id.product = keyboard ? VIRTUAL_PRODUCT_KBD : VIRTUAL_PRODUCT_MOUSE;
+    setup.id.version = 1;
+
+    if (ioctl(fd, UI_DEV_SETUP, &setup) < 0) {
+        struct uinput_user_dev legacy;
+        memset(&legacy, 0, sizeof(legacy));
+        strncpy(legacy.name, name, UINPUT_MAX_NAME_SIZE - 1);
+        legacy.id = setup.id;
+        if (write(fd, &legacy, sizeof(legacy)) != (ssize_t)sizeof(legacy)) {
+            LOGE("uinput setup failed: %s", strerror(errno));
+            goto fail;
+        }
+    }
+    if (ioctl(fd, UI_DEV_CREATE) < 0) {
+        LOGE("uinput create failed: %s", strerror(errno));
+        goto fail;
+    }
+    return fd;
+
+fail:
+    close(fd);
+    return -1;
+}
+
+static void emit_event(int fd, unsigned short type, unsigned short code, int value)
+{
+    if (fd < 0)
+        return;
+    struct input_event ev;
+    memset(&ev, 0, sizeof(ev));
+    gettimeofday(&ev.time, NULL);
+    ev.type = type;
+    ev.code = code;
+    ev.value = value;
+    ssize_t n;
+    do {
+        n = write(fd, &ev, sizeof(ev));
+    } while (n < 0 && errno == EINTR);
+}
+
+static void emit_sync(int fd)
+{
+    emit_event(fd, EV_SYN, SYN_REPORT, 0);
+}
+
+static void update_key_down(int code, int value)
+{
+    if (code < 0 || code > KEY_MAX)
+        return;
+    if (value != 0)
+        g_key_down[code / BITS_PER_LONG] |= 1UL << (code % BITS_PER_LONG);
+    else
+        g_key_down[code / BITS_PER_LONG] &= ~(1UL << (code % BITS_PER_LONG));
+}
+
+static void release_all_keys(void)
+{
+    for (int code = 0; code <= KEY_MAX; code++) {
+        if (!TEST_BIT(code, g_key_down))
+            continue;
+        int fd = is_pointer_button(code) ? g_mouse_fd : g_kbd_fd;
+        emit_event(fd, EV_KEY, (unsigned short)code, 0);
+        emit_sync(fd);
+    }
+    memset(g_key_down, 0, sizeof(g_key_down));
+}
+
+static void update_escape_chord(int code, int value)
+{
+    if (code == KEY_VOLUMEUP)
+        g_vol_up_down = value != 0;
+    else if (code == KEY_VOLUMEDOWN)
+        g_vol_down_down = value != 0;
+    if (g_vol_up_down && g_vol_down_down)
+        g_quit = 1;
+}
+
+static void remove_dev(int index)
+{
+    if (index < 0 || index >= g_ndevs)
+        return;
+    close(g_devs[index].fd);
+    g_devs[index] = g_devs[g_ndevs - 1];
+    g_ndevs--;
+    release_all_keys();
+}
+
+static void remove_watch(int index)
+{
+    if (index < 0 || index >= g_nwatches)
+        return;
+    close(g_watches[index].fd);
+    g_watches[index] = g_watches[g_nwatches - 1];
+    g_nwatches--;
+}
+
+static void scan_devices(void)
+{
+    DIR *dir = opendir("/dev/input");
+    if (!dir)
+        return;
+    struct dirent *ent;
+    while ((ent = readdir(dir)) != NULL) {
+        if (strncmp(ent->d_name, "event", 5) != 0)
+            continue;
+        char path[64];
+        snprintf(path, sizeof(path), "/dev/input/%.48s", ent->d_name);
+        if (path_known(path))
+            continue;
+
+        int fd = open(path, O_RDWR | O_NONBLOCK | O_CLOEXEC);
+        if (fd < 0)
+            continue;
+
+        char name[256] = {0};
+        if (ioctl(fd, EVIOCGNAME(sizeof(name) - 1), name) <= 0 || name[0] == '\0') {
+            close(fd);
+            continue;
+        }
+        if (strstr(name, "DirectInput Virtual") != NULL) {
+            close(fd);
+            continue;
+        }
+        struct input_id id;
+        memset(&id, 0, sizeof(id));
+        if (ioctl(fd, EVIOCGID, &id) == 0 && id.vendor == VIRTUAL_VENDOR
+                && (id.product == VIRTUAL_PRODUCT_KBD
+                    || id.product == VIRTUAL_PRODUCT_MOUSE)) {
+            close(fd);
+            continue;
+        }
+
+        unsigned long evbits[NBITS(EV_MAX)];
+        unsigned long keys[NBITS(KEY_MAX)];
+        unsigned long relbits[NBITS(REL_MAX)];
+        memset(evbits, 0, sizeof(evbits));
+        memset(keys, 0, sizeof(keys));
+        memset(relbits, 0, sizeof(relbits));
+        if (ioctl(fd, EVIOCGBIT(0, sizeof(evbits)), evbits) < 0
+                || !TEST_BIT(EV_KEY, evbits)) {
+            close(fd);
+            continue;
+        }
+        ioctl(fd, EVIOCGBIT(EV_KEY, sizeof(keys)), keys);
+        if (TEST_BIT(EV_REL, evbits))
+            ioctl(fd, EVIOCGBIT(EV_REL, sizeof(relbits)), relbits);
+
+        bool keyboard = is_keyboard_keyset(keys);
+        bool mouse = is_mouse_device(relbits, keys);
+        bool has_volume = TEST_BIT(KEY_VOLUMEUP, keys)
+                || TEST_BIT(KEY_VOLUMEDOWN, keys);
+
+        if (!keyboard && !mouse) {
+            if (has_volume && g_nwatches < MAX_WATCHERS) {
+                struct watch_entry *w = &g_watches[g_nwatches++];
+                w->fd = fd;
+                strncpy(w->path, path, sizeof(w->path) - 1);
+                w->path[sizeof(w->path) - 1] = '\0';
+                LOGI("watching volume keys on %s (%s)", path, name);
+            } else {
+                close(fd);
+            }
+            continue;
+        }
+
+        if (g_ndevs >= MAX_DEVICES) {
+            close(fd);
+            continue;
+        }
+        if (ioctl(fd, EVIOCGRAB, (int)1) < 0) {
+            LOGI("EVIOCGRAB failed on %s (%s): %s", path, name, strerror(errno));
+            /* Still watch its volume keys if it has them. */
+            if (has_volume && g_nwatches < MAX_WATCHERS) {
+                struct watch_entry *w = &g_watches[g_nwatches++];
+                w->fd = fd;
+                strncpy(w->path, path, sizeof(w->path) - 1);
+                w->path[sizeof(w->path) - 1] = '\0';
+            } else {
+                close(fd);
+            }
+            continue;
+        }
+
+        struct dev_entry *d = &g_devs[g_ndevs++];
+        d->fd = fd;
+        strncpy(d->path, path, sizeof(d->path) - 1);
+        d->path[sizeof(d->path) - 1] = '\0';
+        strncpy(d->name, name, sizeof(d->name) - 1);
+        d->name[sizeof(d->name) - 1] = '\0';
+        d->keyboard = keyboard;
+        d->mouse = mouse;
+        d->active_target = keyboard ? 0 : 1;
+        LOGI("grabbed %s (%s) keyboard=%d mouse=%d", path, name, keyboard, mouse);
+    }
+    closedir(dir);
+}
+
+static void handle_device_event(struct dev_entry *d, const struct input_event *ev)
+{
+    if (ev->type == EV_KEY) {
+        update_escape_chord(ev->code, ev->value);
+        if (g_filter_system && is_system_key(ev->code))
+            return;
+    } else if (ev->type == EV_LED || ev->type == EV_ABS) {
+        return;
+    }
+
+    int target;
+    if (d->keyboard && d->mouse) {
+        if (ev->type == EV_REL)
+            target = 1;
+        else if (ev->type == EV_KEY && is_pointer_button(ev->code))
+            target = 1;
+        else if (ev->type == EV_SYN && d->active_target >= 0)
+            target = d->active_target;
+        else
+            target = 0;
+    } else {
+        target = d->mouse ? 1 : 0;
+    }
+    if (ev->type != EV_SYN)
+        d->active_target = target;
+
+    int out_fd = target == 1 ? g_mouse_fd : g_kbd_fd;
+    if (out_fd < 0)
+        return;
+    if (ev->type == EV_KEY)
+        update_key_down(ev->code, ev->value);
+    emit_event(out_fd, ev->type, ev->code, ev->value);
+}
+
+static bool read_events_from_fd(int fd, struct dev_entry *dev)
+{
+    for (int batch = 0; batch < EVENT_BATCH; batch++) {
+        struct input_event evs[16];
+        ssize_t n = read(fd, evs, sizeof(evs));
+        if (n < 0) {
+            if (errno == EAGAIN || errno == EWOULDBLOCK)
+                return true;
+            if (errno == EINTR)
+                continue;
+            return false;
+        }
+        if (n == 0)
+            return false;
+        size_t count = (size_t)n / sizeof(struct input_event);
+        for (size_t i = 0; i < count; i++) {
+            if (dev != NULL)
+                handle_device_event(dev, &evs[i]);
+            else if (evs[i].type == EV_KEY)
+                update_escape_chord(evs[i].code, evs[i].value);
+        }
+    }
+    return true;
+}
+
+static void teardown(void)
+{
+    release_all_keys();
+    for (int i = 0; i < g_ndevs; i++) {
+        ioctl(g_devs[i].fd, EVIOCGRAB, (int)0);
+        close(g_devs[i].fd);
+    }
+    g_ndevs = 0;
+    for (int i = 0; i < g_nwatches; i++)
+        close(g_watches[i].fd);
+    g_nwatches = 0;
+    if (g_kbd_fd >= 0) {
+        ioctl(g_kbd_fd, UI_DEV_DESTROY);
+        close(g_kbd_fd);
+        g_kbd_fd = -1;
+    }
+    if (g_mouse_fd >= 0) {
+        ioctl(g_mouse_fd, UI_DEV_DESTROY);
+        close(g_mouse_fd);
+        g_mouse_fd = -1;
+    }
+}
+
+int main(int argc, char **argv)
+{
+    for (int i = 1; i < argc; i++) {
+        if (strcmp(argv[i], "--filter-system") == 0)
+            g_filter_system = true;
+        /* dinput_token=... is only for the app's last-resort pkill. */
+    }
+
+    signal(SIGINT, on_signal);
+    signal(SIGTERM, on_signal);
+    signal(SIGHUP, on_signal);
+    signal(SIGPIPE, SIG_IGN);
+
+    int flags = fcntl(STDIN_FILENO, F_GETFL, 0);
+    if (flags >= 0)
+        fcntl(STDIN_FILENO, F_SETFL, flags | O_NONBLOCK);
+
+    g_kbd_fd = create_uinput(VIRTUAL_NAME_KBD, true);
+    g_mouse_fd = create_uinput(VIRTUAL_NAME_MOUSE, false);
+    if (g_kbd_fd < 0 || g_mouse_fd < 0) {
+        printf("ERROR uinput\n");
+        fflush(stdout);
+        teardown();
+        return 1;
+    }
+    /* Give Android's InputReader a moment to open the new virtual nodes
+     * before the app announces READY. */
+    usleep(150 * 1000);
+
+    scan_devices();
+    if (g_ndevs == 0) {
+        printf("ERROR no_devices\n");
+        fflush(stdout);
+        teardown();
+        return 1;
+    }
+    printf("READY %d\n", g_ndevs);
+    fflush(stdout);
+
+    long last_heartbeat = now_ms();
+    long last_scan = now_ms();
+    const char *reason = "peer_gone";
+
+    while (!g_quit) {
+        struct pollfd pfds[MAX_DEVICES + MAX_WATCHERS + 1];
+        int kinds[MAX_DEVICES + MAX_WATCHERS + 1];
+        int nfds = 0;
+        pfds[nfds].fd = STDIN_FILENO;
+        pfds[nfds].events = POLLIN;
+        kinds[nfds++] = 0;
+        for (int i = 0; i < g_ndevs; i++) {
+            pfds[nfds].fd = g_devs[i].fd;
+            pfds[nfds].events = POLLIN;
+            kinds[nfds++] = 1 + i;
+        }
+        for (int i = 0; i < g_nwatches; i++) {
+            pfds[nfds].fd = g_watches[i].fd;
+            pfds[nfds].events = POLLIN;
+            kinds[nfds++] = 100 + i;
+        }
+
+        int ready = poll(pfds, (nfds_t)nfds, POLL_SLICE_MS);
+        if (ready < 0) {
+            if (errno == EINTR)
+                continue;
+            reason = "poll_error";
+            break;
+        }
+        if (ready > 0) {
+            if (pfds[0].revents & (POLLHUP | POLLERR | POLLNVAL)) {
+                reason = "peer_gone";
+                break;
+            }
+            if (pfds[0].revents & POLLIN) {
+                char scratch[64];
+                for (;;) {
+                    ssize_t n = read(STDIN_FILENO, scratch, sizeof(scratch));
+                    if (n > 0) {
+                        last_heartbeat = now_ms();
+                    } else if (n == 0) {
+                        reason = "peer_gone";
+                        g_quit = 1;
+                        break;
+                    } else if (errno == EAGAIN || errno == EWOULDBLOCK) {
+                        break;
+                    } else if (errno == EINTR) {
+                        continue;
+                    } else {
+                        reason = "peer_gone";
+                        g_quit = 1;
+                        break;
+                    }
+                }
+            }
+            /* Process device events in reverse order because removing swaps. */
+            for (int idx = nfds - 1; idx >= 1 && !g_quit; idx--) {
+                if (!(pfds[idx].revents & (POLLIN | POLLHUP | POLLERR | POLLNVAL)))
+                    continue;
+                int kind = kinds[idx];
+                if (kind >= 1 && kind < 100) {
+                    int dev_idx = kind - 1;
+                    if (dev_idx >= g_ndevs)
+                        continue;
+                    if (!read_events_from_fd(g_devs[dev_idx].fd, &g_devs[dev_idx]))
+                        remove_dev(dev_idx);
+                } else if (kind >= 100) {
+                    int watch_idx = kind - 100;
+                    if (watch_idx >= g_nwatches)
+                        continue;
+                    if (!read_events_from_fd(g_watches[watch_idx].fd, NULL))
+                        remove_watch(watch_idx);
+                }
+            }
+        }
+
+        if (g_quit) {
+            if (g_vol_up_down && g_vol_down_down)
+                reason = "emergency";
+            else if (g_got_signal)
+                reason = "signal";
+            /* Otherwise peer_gone was already set by the stdin handler. */
+            break;
+        }
+        long now = now_ms();
+        if (now - last_heartbeat > HEARTBEAT_TIMEOUT_MS) {
+            reason = "stalled";
+            break;
+        }
+        if (now - last_scan >= RESCAN_INTERVAL_MS) {
+            last_scan = now;
+            scan_devices();
+            if (g_ndevs == 0 && g_nwatches == 0) {
+                reason = "no_devices";
+                break;
+            }
+        }
+    }
+
+    printf("BYE %s\n", reason);
+    fflush(stdout);
+    teardown();
+    return 0;
+}

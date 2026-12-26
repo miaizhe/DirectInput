@@ -1,0 +1,50 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">键鼠直通</string>
+    <string name="accessibility_label">键鼠直通 · 前台应用监测</string>
+    <string name="accessibility_description">监听前台应用切换，当进入你指定的应用时自动接管物理键盘和鼠标，离开时归还给 Android。</string>
+    <string name="xposed_description">LSPosed 增强：当指定应用在前台时屏蔽系统对 Home/最近任务/音量等按键的拦截，让键盘事件直接交给该应用。</string>
+
+    <string name="title">键鼠直通</string>
+    <string name="subtitle">将物理键盘、鼠标直接交给指定应用</string>
+
+    <string name="master_switch">启用键鼠直通</string>
+    <string name="root_switch">Root 抓取模式（EVIOCGRAB + uinput 转发）</string>
+    <string name="lsp_switch">LSPosed 增强（屏蔽系统按键拦截）</string>
+    <string name="block_switch">转发时过滤 Home / 最近任务等系统键</string>
+
+    <string name="targets_title">目标应用（可添加多个）</string>
+    <string name="add_app">添加应用</string>
+    <string name="add_manual">手动输入包名</string>
+    <string name="remove">移除</string>
+    <string name="no_targets">尚未添加目标应用</string>
+
+    <string name="open_accessibility">打开无障碍设置</string>
+    <string name="publish_config">重新发布配置到 Root / LSPosed</string>
+    <string name="check_root">检测 Root</string>
+
+    <string name="hint">用法：开启总开关并添加目标应用，授予 Root 权限并在系统设置中启用本应用的无障碍服务。进入目标应用后会自动独占物理键盘/鼠标并转发；离开目标应用、关闭屏幕或点击通知栏“停止”即可归还。应急退出：同时按住 音量加 + 音量减。\n\nLSPosed 增强：在 LSPosed 管理器中启用本模块（同一 APK）并重启；模块会读取 /data/adb/direct_input/config.json，在目标应用位于前台时放行按键给应用，屏蔽系统按键拦截。\n\n请先在设置中为「键鼠直通」授予 Root（Magisk / KernelSU / APatch）。</string>
+
+    <string name="status_template">Root：%1$s\n无障碍服务：%2$s\nLSPosed 模块：%3$s\n当前状态：%4$s</string>
+    <string name="status_yes">可用</string>
+    <string name="status_no">未就绪</string>
+    <string name="status_checking">检测中…</string>
+    <string name="status_unknown">未知</string>
+    <string name="state_idle">未接管</string>
+    <string name="state_active">正在向 %1$s 直通键鼠</string>
+    <string name="state_starting">正在启动…</string>
+    <string name="state_root_denied">Root 不可用或被拒绝</string>
+
+    <string name="notif_channel">键鼠直通状态</string>
+    <string name="notif_title">键鼠直通已开启</string>
+    <string name="notif_text">目标：%1$s　（音量加+音量减 可应急退出）</string>
+    <string name="notif_stop">停止</string>
+
+    <string name="dialog_manual_title">输入目标应用包名</string>
+    <string name="dialog_manual_hint">例如：com.example.game</string>
+    <string name="ok">确定</string>
+    <string name="cancel">取消</string>
+    <string name="invalid_package">包名无效</string>
+    <string name="app_not_found">未找到已安装应用，仍可手动输入包名</string>
+    <string name="pick_app">选择应用</string>
+</resources>
