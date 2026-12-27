@@ -45,6 +45,7 @@ public class MainActivity extends Activity {
     private Switch rootSwitch;
     private Switch lspSwitch;
     private Switch blockSwitch;
+    private Switch gamepadSwitch;
     private TextView statusView;
     private TextView stateView;
     private LinearLayout targetsContainer;
@@ -134,6 +135,13 @@ public class MainActivity extends Activity {
         rootSwitch = addSwitch(root, R.string.root_switch, () -> prefs.setRootEnabled(rootSwitch.isChecked()));
         lspSwitch = addSwitch(root, R.string.lsp_switch, () -> prefs.setLspEnabled(lspSwitch.isChecked()));
         blockSwitch = addSwitch(root, R.string.block_switch, () -> prefs.setBlockSystemKeys(blockSwitch.isChecked()));
+        gamepadSwitch = addSwitch(root, R.string.gamepad_switch, () -> prefs.setGamepadMode(gamepadSwitch.isChecked()));
+        TextView gamepadHint = new TextView(this);
+        gamepadHint.setText(R.string.gamepad_hint);
+        gamepadHint.setTextSize(12);
+        gamepadHint.setPadding(dp(6), 0, dp(6), dp(8));
+        gamepadHint.setLineSpacing(dp(2), 1f);
+        root.addView(gamepadHint);
 
         LinearLayout statusButtons = new LinearLayout(this);
         statusButtons.setOrientation(LinearLayout.HORIZONTAL);
@@ -216,6 +224,7 @@ public class MainActivity extends Activity {
         rootSwitch.setChecked(prefs.rootEnabled());
         lspSwitch.setChecked(prefs.lspEnabled());
         blockSwitch.setChecked(prefs.blockSystemKeys());
+        gamepadSwitch.setChecked(prefs.gamepadMode());
         updating = false;
     }
 

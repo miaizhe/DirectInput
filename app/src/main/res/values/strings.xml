@@ -12,6 +12,8 @@
     <string name="root_switch">Root 抓取模式（EVIOCGRAB + uinput 转发）</string>
     <string name="lsp_switch">LSPosed 增强（屏蔽系统按键拦截）</string>
     <string name="block_switch">转发时过滤 Home / 最近任务等系统键</string>
+    <string name="gamepad_switch">键盘/鼠标 → 虚拟手柄（uinput）</string>
+    <string name="gamepad_hint">开启后不再直通键盘/鼠标事件，而是创建虚拟手柄：WASD→左摇杆，鼠标移动→右摇杆，空格→A 跳跃，鼠标左键/J→X 攻击，鼠标右键/左Shift→B 冲刺，F→Y 互动，E→RB 元素战技，Q→RT 元素爆发，1/2/3/4→十字键切换角色，Esc→Start，Tab→Select，鼠标中键→R3。关闭后恢复键盘/鼠标直通。切换设置会自动重启当前目标的输入会话。</string>
 
     <string name="targets_title">目标应用（可添加多个）</string>
     <string name="add_app">添加应用</string>

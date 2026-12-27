@@ -65,8 +65,14 @@
 #define VIRTUAL_VENDOR 0x1d1a
 #define VIRTUAL_PRODUCT_KBD 0x0001
 #define VIRTUAL_PRODUCT_MOUSE 0x0002
+#define VIRTUAL_PRODUCT_GAMEPAD 0x0003
 #define VIRTUAL_NAME_KBD "DirectInput Virtual Keyboard"
 #define VIRTUAL_NAME_MOUSE "DirectInput Virtual Mouse"
+#define VIRTUAL_NAME_GAMEPAD "DirectInput Virtual Gamepad"
+
+#define GAMEPAD_STICK_FULL 30000
+#define GAMEPAD_LOOK_SCALE 300
+#define GAMEPAD_LOOK_RECENTER_MS 60
 
 struct dev_entry {
     int fd;
@@ -89,13 +95,25 @@ static int g_nwatches;
 
 static int g_kbd_fd = -1;
 static int g_mouse_fd = -1;
+static int g_gamepad_fd = -1;
 static bool g_filter_system;
+static bool g_gamepad_mode;
 static volatile sig_atomic_t g_quit;
 static volatile sig_atomic_t g_got_signal;
 
 static unsigned long g_key_down[NBITS(KEY_MAX)];
+static unsigned long g_phys_key_down[NBITS(KEY_MAX)];
+static unsigned long g_gamepad_key_down[NBITS(KEY_MAX)];
+static int g_left_x, g_left_y;
+static int g_hat_x, g_hat_y;
+static bool g_dpad_up, g_dpad_down, g_dpad_left, g_dpad_right;
+static int g_rs_x_accum, g_rs_y_accum;
+static bool g_rs_sent;
+static long g_rs_release_at;
 static bool g_vol_up_down;
 static bool g_vol_down_down;
+
+static void update_escape_chord(int code, int value);
 
 static long now_ms(void)
 {
@@ -232,6 +250,83 @@ fail:
     return -1;
 }
 
+struct gamepad_axis_setup {
+    int axis;
+    int minimum;
+    int maximum;
+};
+
+static int create_uinput_gamepad(void)
+{
+    int fd = open("/dev/uinput", O_WRONLY | O_NONBLOCK | O_CLOEXEC);
+    if (fd < 0) {
+        LOGE("open /dev/uinput failed: %s", strerror(errno));
+        return -1;
+    }
+    if (ioctl(fd, UI_SET_EVBIT, EV_SYN) < 0
+            || ioctl(fd, UI_SET_EVBIT, EV_KEY) < 0
+            || ioctl(fd, UI_SET_EVBIT, EV_ABS) < 0)
+        goto fail;
+
+    static const int buttons[] = {
+        BTN_SOUTH, BTN_EAST, BTN_NORTH, BTN_WEST,
+        BTN_TL, BTN_TR, BTN_TL2, BTN_TR2,
+        BTN_SELECT, BTN_START, BTN_MODE,
+        BTN_THUMBL, BTN_THUMBR,
+        BTN_DPAD_UP, BTN_DPAD_DOWN, BTN_DPAD_LEFT, BTN_DPAD_RIGHT,
+    };
+    for (size_t i = 0; i < sizeof(buttons) / sizeof(buttons[0]); i++)
+        ioctl(fd, UI_SET_KEYBIT, buttons[i]);
+
+    static const struct gamepad_axis_setup axes[] = {
+        { ABS_X, -32768, 32767 },
+        { ABS_Y, -32768, 32767 },
+        { ABS_RX, -32768, 32767 },
+        { ABS_RY, -32768, 32767 },
+        { ABS_Z, 0, 255 },
+        { ABS_RZ, 0, 255 },
+        { ABS_HAT0X, -1, 1 },
+        { ABS_HAT0Y, -1, 1 },
+    };
+    for (size_t i = 0; i < sizeof(axes) / sizeof(axes[0]); i++) {
+        if (ioctl(fd, UI_SET_ABSBIT, axes[i].axis) < 0)
+            goto fail;
+        struct uinput_abs_setup abs_setup;
+        memset(&abs_setup, 0, sizeof(abs_setup));
+        abs_setup.code = (uint16_t)axes[i].axis;
+        abs_setup.absinfo.minimum = axes[i].minimum;
+        abs_setup.absinfo.maximum = axes[i].maximum;
+        abs_setup.absinfo.fuzz = 0;
+        abs_setup.absinfo.flat = 0;
+        abs_setup.absinfo.resolution = 0;
+        if (ioctl(fd, UI_ABS_SETUP, &abs_setup) < 0) {
+            LOGE("uinput abs setup axis %d failed: %s", axes[i].axis, strerror(errno));
+            goto fail;
+        }
+    }
+
+    struct uinput_setup setup;
+    memset(&setup, 0, sizeof(setup));
+    strncpy(setup.name, VIRTUAL_NAME_GAMEPAD, UINPUT_MAX_NAME_SIZE - 1);
+    setup.id.bustype = BUS_USB;
+    setup.id.vendor = VIRTUAL_VENDOR;
+    setup.id.product = VIRTUAL_PRODUCT_GAMEPAD;
+    setup.id.version = 1;
+    if (ioctl(fd, UI_DEV_SETUP, &setup) < 0) {
+        LOGE("gamepad uinput setup failed: %s", strerror(errno));
+        goto fail;
+    }
+    if (ioctl(fd, UI_DEV_CREATE) < 0) {
+        LOGE("gamepad uinput create failed: %s", strerror(errno));
+        goto fail;
+    }
+    return fd;
+
+fail:
+    close(fd);
+    return -1;
+}
+
 static void emit_event(int fd, unsigned short type, unsigned short code, int value)
 {
     if (fd < 0)
@@ -253,6 +348,225 @@ static void emit_sync(int fd)
     emit_event(fd, EV_SYN, SYN_REPORT, 0);
 }
 
+static int clamp_value(long value, int minimum, int maximum)
+{
+    if (value < minimum)
+        return minimum;
+    if (value > maximum)
+        return maximum;
+    return (int)value;
+}
+
+static bool phys_key_was_down(int code)
+{
+    return code >= 0 && code <= KEY_MAX && TEST_BIT(code, g_phys_key_down);
+}
+
+static void set_phys_key(int code, bool down)
+{
+    if (code < 0 || code > KEY_MAX)
+        return;
+    if (down)
+        g_phys_key_down[code / BITS_PER_LONG] |= 1UL << (code % BITS_PER_LONG);
+    else
+        g_phys_key_down[code / BITS_PER_LONG] &= ~(1UL << (code % BITS_PER_LONG));
+}
+
+static void gamepad_button(int button, bool pressed)
+{
+    if (g_gamepad_fd < 0 || button < 0 || button > KEY_MAX)
+        return;
+    if (pressed)
+        g_gamepad_key_down[button / BITS_PER_LONG] |= 1UL << (button % BITS_PER_LONG);
+    else
+        g_gamepad_key_down[button / BITS_PER_LONG] &= ~(1UL << (button % BITS_PER_LONG));
+    emit_event(g_gamepad_fd, EV_KEY, (unsigned short)button, pressed ? 1 : 0);
+    emit_sync(g_gamepad_fd);
+}
+
+static int gamepad_key_to_button(int key)
+{
+    switch (key) {
+    case KEY_SPACE:      return BTN_SOUTH;   /* A: jump / confirm */
+    case KEY_J:          return BTN_NORTH;   /* X: normal attack */
+    case KEY_LEFTSHIFT:
+    case KEY_RIGHTSHIFT: return BTN_EAST;    /* B: sprint / dash / cancel */
+    case KEY_F:          return BTN_WEST;    /* Y: interact */
+    case KEY_E:          return BTN_TR;      /* RB: elemental skill */
+    case KEY_ESC:        return BTN_START;   /* Start: pause menu */
+    case KEY_TAB:        return BTN_SELECT;  /* Select / back */
+    default:             return -1;
+    }
+}
+
+static void update_left_stick(void)
+{
+    if (g_gamepad_fd < 0)
+        return;
+    int x = 0, y = 0;
+    if (phys_key_was_down(KEY_A))
+        x -= 1;
+    if (phys_key_was_down(KEY_D))
+        x += 1;
+    if (phys_key_was_down(KEY_W))
+        y -= 1;
+    if (phys_key_was_down(KEY_S))
+        y += 1;
+    int vx = x * GAMEPAD_STICK_FULL;
+    int vy = y * GAMEPAD_STICK_FULL;
+    if (vx == g_left_x && vy == g_left_y)
+        return;
+    g_left_x = vx;
+    g_left_y = vy;
+    emit_event(g_gamepad_fd, EV_ABS, ABS_X, vx);
+    emit_event(g_gamepad_fd, EV_ABS, ABS_Y, vy);
+    emit_sync(g_gamepad_fd);
+}
+
+static void update_dpad(void)
+{
+    if (g_gamepad_fd < 0)
+        return;
+    int x = (g_dpad_right ? 1 : 0) - (g_dpad_left ? 1 : 0);
+    int y = (g_dpad_down ? 1 : 0) - (g_dpad_up ? 1 : 0);
+    if (x == g_hat_x && y == g_hat_y)
+        return;
+    g_hat_x = x;
+    g_hat_y = y;
+    emit_event(g_gamepad_fd, EV_ABS, ABS_HAT0X, x);
+    emit_event(g_gamepad_fd, EV_ABS, ABS_HAT0Y, y);
+    emit_sync(g_gamepad_fd);
+}
+
+static void gamepad_flush_mouse(void)
+{
+    if (g_gamepad_fd < 0)
+        return;
+    if (g_rs_x_accum == 0 && g_rs_y_accum == 0)
+        return;
+    long rx = (long)g_rs_x_accum * GAMEPAD_LOOK_SCALE;
+    long ry = (long)g_rs_y_accum * GAMEPAD_LOOK_SCALE;
+    g_rs_x_accum = 0;
+    g_rs_y_accum = 0;
+    emit_event(g_gamepad_fd, EV_ABS, ABS_RX, clamp_value(rx, -32768, 32767));
+    emit_event(g_gamepad_fd, EV_ABS, ABS_RY, clamp_value(ry, -32768, 32767));
+    emit_sync(g_gamepad_fd);
+    g_rs_sent = true;
+    g_rs_release_at = now_ms() + GAMEPAD_LOOK_RECENTER_MS;
+}
+
+static void gamepad_release_right_stick(long now)
+{
+    if (g_gamepad_fd < 0 || !g_rs_sent || now < g_rs_release_at)
+        return;
+    emit_event(g_gamepad_fd, EV_ABS, ABS_RX, 0);
+    emit_event(g_gamepad_fd, EV_ABS, ABS_RY, 0);
+    emit_sync(g_gamepad_fd);
+    g_rs_sent = false;
+}
+
+static void release_gamepad_all(void)
+{
+    if (g_gamepad_fd < 0)
+        return;
+    for (int code = 0; code <= KEY_MAX; code++) {
+        if (TEST_BIT(code, g_gamepad_key_down))
+            emit_event(g_gamepad_fd, EV_KEY, (unsigned short)code, 0);
+    }
+    emit_event(g_gamepad_fd, EV_ABS, ABS_X, 0);
+    emit_event(g_gamepad_fd, EV_ABS, ABS_Y, 0);
+    emit_event(g_gamepad_fd, EV_ABS, ABS_RX, 0);
+    emit_event(g_gamepad_fd, EV_ABS, ABS_RY, 0);
+    emit_event(g_gamepad_fd, EV_ABS, ABS_Z, 0);
+    emit_event(g_gamepad_fd, EV_ABS, ABS_RZ, 0);
+    emit_event(g_gamepad_fd, EV_ABS, ABS_HAT0X, 0);
+    emit_event(g_gamepad_fd, EV_ABS, ABS_HAT0Y, 0);
+    emit_sync(g_gamepad_fd);
+    memset(g_gamepad_key_down, 0, sizeof(g_gamepad_key_down));
+    memset(g_phys_key_down, 0, sizeof(g_phys_key_down));
+    g_left_x = g_left_y = 0;
+    g_hat_x = g_hat_y = 0;
+    g_dpad_up = g_dpad_down = g_dpad_left = g_dpad_right = false;
+    g_rs_x_accum = g_rs_y_accum = 0;
+    g_rs_sent = false;
+}
+
+static void handle_gamepad_event(const struct input_event *ev)
+{
+    if (g_gamepad_fd < 0)
+        return;
+    if (ev->type == EV_KEY) {
+        update_escape_chord(ev->code, ev->value);
+        if (g_filter_system && is_system_key(ev->code))
+            return;
+        if (ev->value == 2)
+            return; /* auto-repeat: the gamepad button stays held */
+        int code = ev->code;
+        if (code < 0 || code > KEY_MAX)
+            return;
+        bool pressed = ev->value != 0;
+        if (phys_key_was_down(code) == pressed)
+            return;
+        set_phys_key(code, pressed);
+
+        if (code == KEY_W || code == KEY_A || code == KEY_S || code == KEY_D) {
+            update_left_stick();
+            return;
+        }
+        if (code == KEY_1 || code == KEY_2 || code == KEY_3 || code == KEY_4) {
+            if (code == KEY_1)
+                g_dpad_up = pressed;
+            else if (code == KEY_2)
+                g_dpad_right = pressed;
+            else if (code == KEY_3)
+                g_dpad_down = pressed;
+            else
+                g_dpad_left = pressed;
+            update_dpad();
+            return;
+        }
+        if (is_pointer_button(code)) {
+            int button = -1;
+            if (code == BTN_LEFT)
+                button = BTN_NORTH;       /* X: normal attack */
+            else if (code == BTN_RIGHT)
+                button = BTN_EAST;        /* B: dash / cancel */
+            else if (code == BTN_MIDDLE)
+                button = BTN_THUMBR;      /* R3: elemental sight */
+            if (button >= 0)
+                gamepad_button(button, pressed);
+            return;
+        }
+        if (code == KEY_Q) {
+            /* RT: emit both the digital button and analog trigger value so
+             * games reading either Android KEYCODE_BUTTON_R2 or ABS_RZ see it. */
+            if (pressed)
+                g_gamepad_key_down[BTN_TR2 / BITS_PER_LONG] |=
+                        1UL << (BTN_TR2 % BITS_PER_LONG);
+            else
+                g_gamepad_key_down[BTN_TR2 / BITS_PER_LONG] &=
+                        ~(1UL << (BTN_TR2 % BITS_PER_LONG));
+            emit_event(g_gamepad_fd, EV_KEY, BTN_TR2, pressed ? 1 : 0);
+            emit_event(g_gamepad_fd, EV_ABS, ABS_RZ, pressed ? 255 : 0);
+            emit_sync(g_gamepad_fd);
+            return;
+        }
+        int button = gamepad_key_to_button(code);
+        if (button >= 0)
+            gamepad_button(button, pressed);
+        return;
+    }
+    if (ev->type == EV_REL) {
+        if (ev->code == REL_X)
+            g_rs_x_accum += ev->value;
+        else if (ev->code == REL_Y)
+            g_rs_y_accum += ev->value;
+        return;
+    }
+    if (ev->type == EV_SYN && ev->code == SYN_REPORT)
+        gamepad_flush_mouse();
+}
+
 static void update_key_down(int code, int value)
 {
     if (code < 0 || code > KEY_MAX)
@@ -265,6 +579,10 @@ static void update_key_down(int code, int value)
 
 static void release_all_keys(void)
 {
+    if (g_gamepad_mode) {
+        release_gamepad_all();
+        return;
+    }
     for (int code = 0; code <= KEY_MAX; code++) {
         if (!TEST_BIT(code, g_key_down))
             continue;
@@ -335,7 +653,8 @@ static void scan_devices(void)
         memset(&id, 0, sizeof(id));
         if (ioctl(fd, EVIOCGID, &id) == 0 && id.vendor == VIRTUAL_VENDOR
                 && (id.product == VIRTUAL_PRODUCT_KBD
-                    || id.product == VIRTUAL_PRODUCT_MOUSE)) {
+                    || id.product == VIRTUAL_PRODUCT_MOUSE
+                    || id.product == VIRTUAL_PRODUCT_GAMEPAD)) {
             close(fd);
             continue;
         }
@@ -407,6 +726,10 @@ static void scan_devices(void)
 
 static void handle_device_event(struct dev_entry *d, const struct input_event *ev)
 {
+    if (g_gamepad_mode) {
+        handle_gamepad_event(ev);
+        return;
+    }
     if (ev->type == EV_KEY) {
         update_escape_chord(ev->code, ev->value);
         if (g_filter_system && is_system_key(ev->code))
@@ -485,6 +808,11 @@ static void teardown(void)
         close(g_mouse_fd);
         g_mouse_fd = -1;
     }
+    if (g_gamepad_fd >= 0) {
+        ioctl(g_gamepad_fd, UI_DEV_DESTROY);
+        close(g_gamepad_fd);
+        g_gamepad_fd = -1;
+    }
 }
 
 int main(int argc, char **argv)
@@ -492,6 +820,8 @@ int main(int argc, char **argv)
     for (int i = 1; i < argc; i++) {
         if (strcmp(argv[i], "--filter-system") == 0)
             g_filter_system = true;
+        else if (strcmp(argv[i], "--gamepad") == 0)
+            g_gamepad_mode = true;
         /* dinput_token=... is only for the app's last-resort pkill. */
     }
 
@@ -504,13 +834,23 @@ int main(int argc, char **argv)
     if (flags >= 0)
         fcntl(STDIN_FILENO, F_SETFL, flags | O_NONBLOCK);
 
-    g_kbd_fd = create_uinput(VIRTUAL_NAME_KBD, true);
-    g_mouse_fd = create_uinput(VIRTUAL_NAME_MOUSE, false);
-    if (g_kbd_fd < 0 || g_mouse_fd < 0) {
-        printf("ERROR uinput\n");
-        fflush(stdout);
-        teardown();
-        return 1;
+    if (g_gamepad_mode) {
+        g_gamepad_fd = create_uinput_gamepad();
+        if (g_gamepad_fd < 0) {
+            printf("ERROR uinput\n");
+            fflush(stdout);
+            teardown();
+            return 1;
+        }
+    } else {
+        g_kbd_fd = create_uinput(VIRTUAL_NAME_KBD, true);
+        g_mouse_fd = create_uinput(VIRTUAL_NAME_MOUSE, false);
+        if (g_kbd_fd < 0 || g_mouse_fd < 0) {
+            printf("ERROR uinput\n");
+            fflush(stdout);
+            teardown();
+            return 1;
+        }
     }
     /* Give Android's InputReader a moment to open the new virtual nodes
      * before the app announces READY. */
@@ -548,7 +888,15 @@ int main(int argc, char **argv)
             kinds[nfds++] = 100 + i;
         }
 
-        int ready = poll(pfds, (nfds_t)nfds, POLL_SLICE_MS);
+        int timeout = POLL_SLICE_MS;
+        if (g_gamepad_mode && g_rs_sent) {
+            long remaining = g_rs_release_at - now_ms();
+            if (remaining < 0)
+                remaining = 0;
+            if (remaining < timeout)
+                timeout = (int)remaining;
+        }
+        int ready = poll(pfds, (nfds_t)nfds, timeout);
         if (ready < 0) {
             if (errno == EINTR)
                 continue;
@@ -611,6 +959,8 @@ int main(int argc, char **argv)
             break;
         }
         long now = now_ms();
+        if (g_gamepad_mode)
+            gamepad_release_right_stick(now);
         if (now - last_heartbeat > HEARTBEAT_TIMEOUT_MS) {
             reason = "stalled";
             break;

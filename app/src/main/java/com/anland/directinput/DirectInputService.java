@@ -118,7 +118,8 @@ public class DirectInputService extends Service {
             Prefs prefs = new Prefs(this);
             if (prefs.rootEnabled()) {
                 session = new RootInputSession();
-                boolean ok = session.start(this, prefs.blockSystemKeys(), sessionListener);
+                boolean ok = session.start(this, prefs.blockSystemKeys(),
+                        prefs.gamepadMode(), sessionListener);
                 if (!ok) {
                     session = null;
                     DirectInputController.get(getApplicationContext())

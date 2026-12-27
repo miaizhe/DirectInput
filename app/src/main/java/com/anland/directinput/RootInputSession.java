@@ -49,7 +49,8 @@ final class RootInputSession {
     private String token;
     private Listener listener;
 
-    boolean start(Context context, boolean filterSystemKeys, Listener listener) {
+    boolean start(Context context, boolean filterSystemKeys, boolean gamepadMode,
+                  Listener listener) {
         if (process != null)
             return true;
         this.listener = listener;
@@ -61,6 +62,8 @@ final class RootInputSession {
                 .append(" dinput_token=").append(token);
         if (filterSystemKeys)
             cmd.append(" --filter-system");
+        if (gamepadMode)
+            cmd.append(" --gamepad");
 
         try {
             process = new ProcessBuilder("su", "-c", cmd.toString())

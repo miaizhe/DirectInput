@@ -26,6 +26,7 @@ final class Prefs {
     static final String KEY_ROOT = "root_enabled";
     static final String KEY_LSP = "lsp_enabled";
     static final String KEY_BLOCK_SYSTEM = "block_system_keys";
+    static final String KEY_GAMEPAD = "gamepad_mode";
     static final String KEY_TARGETS = "targets";
 
     static final String CONFIG_DIR = "/data/adb/direct_input";
@@ -78,6 +79,15 @@ final class Prefs {
         sp.edit().putBoolean(KEY_BLOCK_SYSTEM, value).apply();
     }
 
+    /** Map physical keyboard/mouse to a uinput virtual gamepad. */
+    boolean gamepadMode() {
+        return sp.getBoolean(KEY_GAMEPAD, false);
+    }
+
+    void setGamepadMode(boolean value) {
+        sp.edit().putBoolean(KEY_GAMEPAD, value).apply();
+    }
+
     Set<String> targets() {
         Set<String> stored = sp.getStringSet(KEY_TARGETS, null);
         if (stored == null)
@@ -112,6 +122,7 @@ final class Prefs {
             root.put("root", rootEnabled());
             root.put("lsp", lspEnabled());
             root.put("blockSystemKeys", blockSystemKeys());
+            root.put("gamepad", gamepadMode());
             ArrayList<String> sorted = new ArrayList<>(targets());
             Collections.sort(sorted);
             JSONArray array = new JSONArray();
