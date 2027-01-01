@@ -29,6 +29,12 @@
             </intent-filter>
         </activity>
 
+        <activity
+            android:name=".MappingActivity"
+            android:exported="false"
+            android:label="@string/mapping_title"
+            android:theme="@android:style/Theme.Material.Light.NoActionBar" />
+
         <service
             android:name=".DirectInputService"
             android:exported="false"

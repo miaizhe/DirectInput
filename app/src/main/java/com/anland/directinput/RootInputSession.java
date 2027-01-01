@@ -62,8 +62,10 @@ final class RootInputSession {
                 .append(" dinput_token=").append(token);
         if (filterSystemKeys)
             cmd.append(" --filter-system");
-        if (gamepadMode)
+        if (gamepadMode) {
             cmd.append(" --gamepad");
+            cmd.append(" --mapping ").append(Su.quote(Prefs.MAPPING_PATH));
+        }
 
         try {
             process = new ProcessBuilder("su", "-c", cmd.toString())

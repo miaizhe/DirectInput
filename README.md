@@ -31,6 +31,16 @@
   - `Esc` → Start（暂停菜单），`Tab` → Select
   - 鼠标中键 → R3（元素视野）
   - 该开关可随时在应用内自由开关，切换后会立即重启当前目标应用上的输入会话。
+- **自定义虚拟按键映射**（应用首页“编辑虚拟手柄按键映射”）：
+  - 点击“添加映射” → 选择手柄动作（A/B/X/Y/LB/RB/LT/RT/Start/Select/L3/R3/十字键/左摇杆方向）
+    → 选择物理输入类型：
+    - “捕获键盘按键”：在弹窗中直接按下物理键盘按键（使用 evdev 扫描码）；
+    - “选择鼠标按键”：左键/右键/中键/侧键1/侧键2；
+  - 支持同一个输入映射多个手柄动作，也支持多个输入映射同一个动作；
+  - 支持移除单条映射、清空映射、恢复默认映射；
+  - 映射保存在应用偏好设置中，并同步发布到 `/data/adb/direct_input/mapping.conf`
+    和 `/data/local/tmp/direct_input/mapping.conf`，root helper 通过 `--mapping` 读取；
+  - 修改后返回目标应用会自动重启输入会话并应用新映射。
 - **LSPosed 模式**（同一 APK 内，`xposed_init` 指向 `DirectInputHook`）：
   - 读取 `/data/adb/direct_input/config.json`（应用通过 Root 发布）；
   - Hook `system_server` 的 `PhoneWindowManager.interceptKeyBeforeQueueing` 与
@@ -102,7 +112,8 @@ artifact `DirectInput`（`DirectInput-release.apk`）。推送 tag 时会创建 
    - 物理键盘、鼠标被 `EVIOCGRAB` 抓取并通过虚拟设备转发给该应用；
    - 如启用了 LSPosed 增强，系统按键拦截被跳过，Home/Recents/音量等按键直接交给目标应用；
    - 如果目标游戏只支持手柄（例如 Android 原神），在首页打开“键盘/鼠标 → 虚拟手柄（uinput）”，
-     应用会改用虚拟手柄输出；关闭该开关即恢复键盘/鼠标直通。
+     应用会改用虚拟手柄输出；关闭该开关即恢复键盘/鼠标直通；
+   - 需要调整键位时点击“编辑虚拟手柄按键映射”，添加或删除映射后返回目标应用即可生效。
 7. 退出方式：
    - 切到其他应用 / 回到桌面（无障碍服务检测到前台变化）；
    - 同时按住 **音量加 + 音量减**；

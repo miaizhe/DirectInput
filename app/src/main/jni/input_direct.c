@@ -73,6 +73,40 @@
 #define GAMEPAD_STICK_FULL 30000
 #define GAMEPAD_LOOK_SCALE 300
 #define GAMEPAD_LOOK_RECENTER_MS 60
+#define MAX_GAMEPAD_RULES 128
+
+/* Action IDs shared with the app's MappingStore (mapping.conf).
+ * Keep these values in sync with app/src/main/java/com/anland/directinput/MappingStore.java. */
+enum gamepad_action {
+    GP_ACTION_NONE = 0,
+    GP_ACTION_A = 1,
+    GP_ACTION_B = 2,
+    GP_ACTION_X = 3,
+    GP_ACTION_Y = 4,
+    GP_ACTION_LB = 5,
+    GP_ACTION_RB = 6,
+    GP_ACTION_LT = 7,
+    GP_ACTION_RT = 8,
+    GP_ACTION_START = 9,
+    GP_ACTION_SELECT = 10,
+    GP_ACTION_L3 = 11,
+    GP_ACTION_R3 = 12,
+    GP_ACTION_DPAD_UP = 13,
+    GP_ACTION_DPAD_DOWN = 14,
+    GP_ACTION_DPAD_LEFT = 15,
+    GP_ACTION_DPAD_RIGHT = 16,
+    GP_ACTION_LS_UP = 17,
+    GP_ACTION_LS_DOWN = 18,
+    GP_ACTION_LS_LEFT = 19,
+    GP_ACTION_LS_RIGHT = 20,
+    GP_ACTION_COUNT = 20,
+};
+
+struct gamepad_rule {
+    int source_type; /* 0 = key, 1 = mouse button */
+    int source_code; /* Linux evdev KEY_* / BTN_* code */
+    int action;      /* enum gamepad_action */
+};
 
 struct dev_entry {
     int fd;
@@ -104,9 +138,11 @@ static volatile sig_atomic_t g_got_signal;
 static unsigned long g_key_down[NBITS(KEY_MAX)];
 static unsigned long g_phys_key_down[NBITS(KEY_MAX)];
 static unsigned long g_gamepad_key_down[NBITS(KEY_MAX)];
+static bool g_action_state[GP_ACTION_COUNT + 1];
+static struct gamepad_rule g_rules[MAX_GAMEPAD_RULES];
+static int g_nrules;
 static int g_left_x, g_left_y;
 static int g_hat_x, g_hat_y;
-static bool g_dpad_up, g_dpad_down, g_dpad_left, g_dpad_right;
 static int g_rs_x_accum, g_rs_y_accum;
 static bool g_rs_sent;
 static long g_rs_release_at;
@@ -372,7 +408,7 @@ static void set_phys_key(int code, bool down)
         g_phys_key_down[code / BITS_PER_LONG] &= ~(1UL << (code % BITS_PER_LONG));
 }
 
-static void gamepad_button(int button, bool pressed)
+static void gamepad_emit_button(int button, bool pressed)
 {
     if (g_gamepad_fd < 0 || button < 0 || button > KEY_MAX)
         return;
@@ -381,61 +417,172 @@ static void gamepad_button(int button, bool pressed)
     else
         g_gamepad_key_down[button / BITS_PER_LONG] &= ~(1UL << (button % BITS_PER_LONG));
     emit_event(g_gamepad_fd, EV_KEY, (unsigned short)button, pressed ? 1 : 0);
-    emit_sync(g_gamepad_fd);
 }
 
-static int gamepad_key_to_button(int key)
+static void gamepad_emit_trigger(int button, int axis, bool pressed)
 {
-    switch (key) {
-    case KEY_SPACE:      return BTN_SOUTH;   /* A: jump / confirm */
-    case KEY_J:          return BTN_NORTH;   /* X: normal attack */
-    case KEY_LEFTSHIFT:
-    case KEY_RIGHTSHIFT: return BTN_EAST;    /* B: sprint / dash / cancel */
-    case KEY_F:          return BTN_WEST;    /* Y: interact */
-    case KEY_E:          return BTN_TR;      /* RB: elemental skill */
-    case KEY_ESC:        return BTN_START;   /* Start: pause menu */
-    case KEY_TAB:        return BTN_SELECT;  /* Select / back */
-    default:             return -1;
+    gamepad_emit_button(button, pressed);
+    emit_event(g_gamepad_fd, EV_ABS, (unsigned short)axis, pressed ? 255 : 0);
+}
+
+/* Applies the currently held physical sources to all mapped gamepad actions. */
+static void apply_gamepad_actions(void)
+{
+    if (g_gamepad_fd < 0)
+        return;
+    bool next[GP_ACTION_COUNT + 1];
+    memset(next, 0, sizeof(next));
+    for (int i = 0; i < g_nrules; i++) {
+        const struct gamepad_rule *rule = &g_rules[i];
+        if (rule->action <= GP_ACTION_NONE || rule->action > GP_ACTION_COUNT)
+            continue;
+        if (rule->source_code < 0 || rule->source_code > KEY_MAX)
+            continue;
+        if (TEST_BIT(rule->source_code, g_phys_key_down))
+            next[rule->action] = true;
     }
+
+    bool dirty = false;
+    for (int action = 1; action <= GP_ACTION_COUNT; action++) {
+        if (next[action] == g_action_state[action])
+            continue;
+        bool pressed = next[action];
+        g_action_state[action] = pressed;
+        switch (action) {
+        case GP_ACTION_A:      gamepad_emit_button(BTN_SOUTH, pressed); dirty = true; break;
+        case GP_ACTION_B:      gamepad_emit_button(BTN_EAST, pressed); dirty = true; break;
+        case GP_ACTION_X:      gamepad_emit_button(BTN_NORTH, pressed); dirty = true; break;
+        case GP_ACTION_Y:      gamepad_emit_button(BTN_WEST, pressed); dirty = true; break;
+        case GP_ACTION_LB:     gamepad_emit_button(BTN_TL, pressed); dirty = true; break;
+        case GP_ACTION_RB:     gamepad_emit_button(BTN_TR, pressed); dirty = true; break;
+        case GP_ACTION_LT:     gamepad_emit_trigger(BTN_TL2, ABS_Z, pressed); dirty = true; break;
+        case GP_ACTION_RT:     gamepad_emit_trigger(BTN_TR2, ABS_RZ, pressed); dirty = true; break;
+        case GP_ACTION_START:  gamepad_emit_button(BTN_START, pressed); dirty = true; break;
+        case GP_ACTION_SELECT: gamepad_emit_button(BTN_SELECT, pressed); dirty = true; break;
+        case GP_ACTION_L3:     gamepad_emit_button(BTN_THUMBL, pressed); dirty = true; break;
+        case GP_ACTION_R3:     gamepad_emit_button(BTN_THUMBR, pressed); dirty = true; break;
+        default:
+            break; /* D-pad and left stick axes are emitted together below. */
+        }
+    }
+
+    int hat_x = (g_action_state[GP_ACTION_DPAD_RIGHT] ? 1 : 0)
+            - (g_action_state[GP_ACTION_DPAD_LEFT] ? 1 : 0);
+    int hat_y = (g_action_state[GP_ACTION_DPAD_DOWN] ? 1 : 0)
+            - (g_action_state[GP_ACTION_DPAD_UP] ? 1 : 0);
+    if (hat_x != g_hat_x || hat_y != g_hat_y) {
+        g_hat_x = hat_x;
+        g_hat_y = hat_y;
+        emit_event(g_gamepad_fd, EV_ABS, ABS_HAT0X, hat_x);
+        emit_event(g_gamepad_fd, EV_ABS, ABS_HAT0Y, hat_y);
+        dirty = true;
+    }
+
+    int lx = (g_action_state[GP_ACTION_LS_RIGHT] ? 1 : 0)
+            - (g_action_state[GP_ACTION_LS_LEFT] ? 1 : 0);
+    int ly = (g_action_state[GP_ACTION_LS_DOWN] ? 1 : 0)
+            - (g_action_state[GP_ACTION_LS_UP] ? 1 : 0);
+    int vx = lx * GAMEPAD_STICK_FULL;
+    int vy = ly * GAMEPAD_STICK_FULL;
+    if (vx != g_left_x || vy != g_left_y) {
+        g_left_x = vx;
+        g_left_y = vy;
+        emit_event(g_gamepad_fd, EV_ABS, ABS_X, vx);
+        emit_event(g_gamepad_fd, EV_ABS, ABS_Y, vy);
+        dirty = true;
+    }
+    if (dirty)
+        emit_sync(g_gamepad_fd);
 }
 
-static void update_left_stick(void)
+static void add_gamepad_rule(int source_type, int source_code, int action)
 {
-    if (g_gamepad_fd < 0)
+    if (g_nrules >= MAX_GAMEPAD_RULES)
         return;
-    int x = 0, y = 0;
-    if (phys_key_was_down(KEY_A))
-        x -= 1;
-    if (phys_key_was_down(KEY_D))
-        x += 1;
-    if (phys_key_was_down(KEY_W))
-        y -= 1;
-    if (phys_key_was_down(KEY_S))
-        y += 1;
-    int vx = x * GAMEPAD_STICK_FULL;
-    int vy = y * GAMEPAD_STICK_FULL;
-    if (vx == g_left_x && vy == g_left_y)
+    if (source_code < 0 || source_code > KEY_MAX)
         return;
-    g_left_x = vx;
-    g_left_y = vy;
-    emit_event(g_gamepad_fd, EV_ABS, ABS_X, vx);
-    emit_event(g_gamepad_fd, EV_ABS, ABS_Y, vy);
-    emit_sync(g_gamepad_fd);
+    if (action <= GP_ACTION_NONE || action > GP_ACTION_COUNT)
+        return;
+    /* Avoid exact duplicates; multiple different actions for one source are
+     * intentionally allowed (single key -> several gamepad buttons). */
+    for (int i = 0; i < g_nrules; i++) {
+        if (g_rules[i].source_type == source_type
+                && g_rules[i].source_code == source_code
+                && g_rules[i].action == action)
+            return;
+    }
+    g_rules[g_nrules].source_type = source_type;
+    g_rules[g_nrules].source_code = source_code;
+    g_rules[g_nrules].action = action;
+    g_nrules++;
 }
 
-static void update_dpad(void)
+static void install_default_gamepad_mapping(void)
 {
-    if (g_gamepad_fd < 0)
-        return;
-    int x = (g_dpad_right ? 1 : 0) - (g_dpad_left ? 1 : 0);
-    int y = (g_dpad_down ? 1 : 0) - (g_dpad_up ? 1 : 0);
-    if (x == g_hat_x && y == g_hat_y)
-        return;
-    g_hat_x = x;
-    g_hat_y = y;
-    emit_event(g_gamepad_fd, EV_ABS, ABS_HAT0X, x);
-    emit_event(g_gamepad_fd, EV_ABS, ABS_HAT0Y, y);
-    emit_sync(g_gamepad_fd);
+    g_nrules = 0;
+    add_gamepad_rule(0, KEY_W, GP_ACTION_LS_UP);
+    add_gamepad_rule(0, KEY_S, GP_ACTION_LS_DOWN);
+    add_gamepad_rule(0, KEY_A, GP_ACTION_LS_LEFT);
+    add_gamepad_rule(0, KEY_D, GP_ACTION_LS_RIGHT);
+    add_gamepad_rule(0, KEY_SPACE, GP_ACTION_A);
+    add_gamepad_rule(0, KEY_J, GP_ACTION_X);
+    add_gamepad_rule(1, BTN_LEFT, GP_ACTION_X);
+    add_gamepad_rule(0, KEY_LEFTSHIFT, GP_ACTION_B);
+    add_gamepad_rule(0, KEY_RIGHTSHIFT, GP_ACTION_B);
+    add_gamepad_rule(1, BTN_RIGHT, GP_ACTION_B);
+    add_gamepad_rule(0, KEY_F, GP_ACTION_Y);
+    add_gamepad_rule(0, KEY_E, GP_ACTION_RB);
+    add_gamepad_rule(0, KEY_Q, GP_ACTION_RT);
+    add_gamepad_rule(0, KEY_1, GP_ACTION_DPAD_UP);
+    add_gamepad_rule(0, KEY_2, GP_ACTION_DPAD_RIGHT);
+    add_gamepad_rule(0, KEY_3, GP_ACTION_DPAD_DOWN);
+    add_gamepad_rule(0, KEY_4, GP_ACTION_DPAD_LEFT);
+    add_gamepad_rule(0, KEY_ESC, GP_ACTION_START);
+    add_gamepad_rule(0, KEY_TAB, GP_ACTION_SELECT);
+    add_gamepad_rule(1, BTN_MIDDLE, GP_ACTION_R3);
+}
+
+static int load_gamepad_mapping(const char *path)
+{
+    FILE *file = fopen(path, "r");
+    if (!file)
+        return 0;
+    int saved_count = g_nrules;
+    struct gamepad_rule old[MAX_GAMEPAD_RULES];
+    memcpy(old, g_rules, sizeof(g_rules));
+    g_nrules = 0;
+    bool saw_header = false;
+    char line[128];
+    while (fgets(line, sizeof(line), file) != NULL) {
+        if (line[0] == '#' || line[0] == '\n')
+            continue;
+        int version = 0;
+        if (sscanf(line, "version %d", &version) == 1 && version == 1) {
+            saw_header = true;
+            continue;
+        }
+        char kind[16];
+        int code = -1;
+        int action = -1;
+        if (sscanf(line, "%15s %d %d", kind, &code, &action) != 3)
+            continue;
+        int source_type;
+        if (strcmp(kind, "key") == 0)
+            source_type = 0;
+        else if (strcmp(kind, "mouse") == 0)
+            source_type = 1;
+        else
+            continue;
+        add_gamepad_rule(source_type, code, action);
+    }
+    fclose(file);
+    if (!saw_header && g_nrules == 0) {
+        memcpy(g_rules, old, sizeof(g_rules));
+        g_nrules = saved_count;
+        return 0;
+    }
+    LOGI("loaded %d custom gamepad mapping rules from %s", g_nrules, path);
+    return 1;
 }
 
 static void gamepad_flush_mouse(void)
@@ -484,9 +631,9 @@ static void release_gamepad_all(void)
     emit_sync(g_gamepad_fd);
     memset(g_gamepad_key_down, 0, sizeof(g_gamepad_key_down));
     memset(g_phys_key_down, 0, sizeof(g_phys_key_down));
+    memset(g_action_state, 0, sizeof(g_action_state));
     g_left_x = g_left_y = 0;
     g_hat_x = g_hat_y = 0;
-    g_dpad_up = g_dpad_down = g_dpad_left = g_dpad_right = false;
     g_rs_x_accum = g_rs_y_accum = 0;
     g_rs_sent = false;
 }
@@ -500,7 +647,7 @@ static void handle_gamepad_event(const struct input_event *ev)
         if (g_filter_system && is_system_key(ev->code))
             return;
         if (ev->value == 2)
-            return; /* auto-repeat: the gamepad button stays held */
+            return; /* auto-repeat: the gamepad action stays held */
         int code = ev->code;
         if (code < 0 || code > KEY_MAX)
             return;
@@ -508,52 +655,7 @@ static void handle_gamepad_event(const struct input_event *ev)
         if (phys_key_was_down(code) == pressed)
             return;
         set_phys_key(code, pressed);
-
-        if (code == KEY_W || code == KEY_A || code == KEY_S || code == KEY_D) {
-            update_left_stick();
-            return;
-        }
-        if (code == KEY_1 || code == KEY_2 || code == KEY_3 || code == KEY_4) {
-            if (code == KEY_1)
-                g_dpad_up = pressed;
-            else if (code == KEY_2)
-                g_dpad_right = pressed;
-            else if (code == KEY_3)
-                g_dpad_down = pressed;
-            else
-                g_dpad_left = pressed;
-            update_dpad();
-            return;
-        }
-        if (is_pointer_button(code)) {
-            int button = -1;
-            if (code == BTN_LEFT)
-                button = BTN_NORTH;       /* X: normal attack */
-            else if (code == BTN_RIGHT)
-                button = BTN_EAST;        /* B: dash / cancel */
-            else if (code == BTN_MIDDLE)
-                button = BTN_THUMBR;      /* R3: elemental sight */
-            if (button >= 0)
-                gamepad_button(button, pressed);
-            return;
-        }
-        if (code == KEY_Q) {
-            /* RT: emit both the digital button and analog trigger value so
-             * games reading either Android KEYCODE_BUTTON_R2 or ABS_RZ see it. */
-            if (pressed)
-                g_gamepad_key_down[BTN_TR2 / BITS_PER_LONG] |=
-                        1UL << (BTN_TR2 % BITS_PER_LONG);
-            else
-                g_gamepad_key_down[BTN_TR2 / BITS_PER_LONG] &=
-                        ~(1UL << (BTN_TR2 % BITS_PER_LONG));
-            emit_event(g_gamepad_fd, EV_KEY, BTN_TR2, pressed ? 1 : 0);
-            emit_event(g_gamepad_fd, EV_ABS, ABS_RZ, pressed ? 255 : 0);
-            emit_sync(g_gamepad_fd);
-            return;
-        }
-        int button = gamepad_key_to_button(code);
-        if (button >= 0)
-            gamepad_button(button, pressed);
+        apply_gamepad_actions();
         return;
     }
     if (ev->type == EV_REL) {
@@ -817,12 +919,23 @@ static void teardown(void)
 
 int main(int argc, char **argv)
 {
+    const char *mapping_path = NULL;
     for (int i = 1; i < argc; i++) {
         if (strcmp(argv[i], "--filter-system") == 0)
             g_filter_system = true;
         else if (strcmp(argv[i], "--gamepad") == 0)
             g_gamepad_mode = true;
+        else if (strcmp(argv[i], "--mapping") == 0 && i + 1 < argc)
+            mapping_path = argv[++i];
         /* dinput_token=... is only for the app's last-resort pkill. */
+    }
+
+    if (g_gamepad_mode) {
+        int loaded = 0;
+        if (mapping_path != NULL)
+            loaded = load_gamepad_mapping(mapping_path);
+        if (!loaded)
+            install_default_gamepad_mapping();
     }
 
     signal(SIGINT, on_signal);

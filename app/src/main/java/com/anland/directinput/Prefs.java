@@ -32,6 +32,8 @@ final class Prefs {
     static final String CONFIG_DIR = "/data/adb/direct_input";
     static final String CONFIG_PATH = CONFIG_DIR + "/config.json";
     static final String CONFIG_FALLBACK = "/data/local/tmp/direct_input/config.json";
+    static final String MAPPING_PATH = CONFIG_DIR + "/mapping.conf";
+    static final String MAPPING_FALLBACK = "/data/local/tmp/direct_input/mapping.conf";
 
     /** Android-free singleton executor: publishes coalesce onto one thread. */
     private static final ExecutorService PUBLISHER = Executors.newSingleThreadExecutor(r -> {
@@ -139,13 +141,19 @@ final class Prefs {
     /** Fire-and-forget publish used by every preference change. */
     static void publishAsync(Context context) {
         final Context app = context.getApplicationContext();
-        final String json = new Prefs(app).configJson();
-        PUBLISHER.execute(() -> writeConfig(json));
+        PUBLISHER.execute(() -> {
+            Prefs prefs = new Prefs(app);
+            writeConfig(prefs.configJson());
+            writeMapping(MappingStore.helperText(MappingStore.load(app)));
+        });
     }
 
     /** Blocking publish for the explicit "re-publish" button and tests. */
     static boolean publishSync(Context context) {
-        return writeConfig(new Prefs(context).configJson());
+        Prefs prefs = new Prefs(context);
+        boolean configOk = writeConfig(prefs.configJson());
+        boolean mapOk = writeMapping(MappingStore.helperText(MappingStore.load(context)));
+        return configOk && mapOk;
     }
 
     static boolean writeConfig(String json) {
@@ -157,6 +165,17 @@ final class Prefs {
                 + " && cp " + CONFIG_PATH + " " + CONFIG_FALLBACK;
         Su.Result result = Su.runWithStdin(command,
                 (json + "\n").getBytes(java.nio.charset.StandardCharsets.UTF_8), 5000);
+        return !result.timedOut && result.exitCode == 0;
+    }
+
+    static boolean writeMapping(String text) {
+        String command = "mkdir -p " + CONFIG_DIR + " /data/local/tmp/direct_input"
+                + " && cat > " + MAPPING_PATH + ".tmp"
+                + " && chmod 644 " + MAPPING_PATH + ".tmp"
+                + " && mv " + MAPPING_PATH + ".tmp " + MAPPING_PATH
+                + " && cp " + MAPPING_PATH + " " + MAPPING_FALLBACK;
+        Su.Result result = Su.runWithStdin(command,
+                text.getBytes(java.nio.charset.StandardCharsets.UTF_8), 5000);
         return !result.timedOut && result.exitCode == 0;
     }
 }

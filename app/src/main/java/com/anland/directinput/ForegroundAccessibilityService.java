@@ -40,9 +40,11 @@ public class ForegroundAccessibilityService extends AccessibilityService {
         String pkg = pkgSeq.toString();
         if (pkg.isEmpty())
             return;
-        // Ignore our own UI, the status bar and the soft keyboard: they appear
-        // above a target app without meaning the user left it.
-        if (pkg.equals(getPackageName()) || "com.android.systemui".equals(pkg))
+        // Ignore the status bar and the soft keyboard: they appear above a
+        // target app without meaning the user left it. Our own settings UI is
+        // NOT ignored: opening DirectInput must stop taking input away from
+        // the previous target.
+        if ("com.android.systemui".equals(pkg))
             return;
         refreshDefaultIme();
         if (defaultIme != null && defaultIme.startsWith(pkg + "/"))

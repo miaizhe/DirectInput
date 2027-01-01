@@ -13,7 +13,24 @@
     <string name="lsp_switch">LSPosed 增强（屏蔽系统按键拦截）</string>
     <string name="block_switch">转发时过滤 Home / 最近任务等系统键</string>
     <string name="gamepad_switch">键盘/鼠标 → 虚拟手柄（uinput）</string>
-    <string name="gamepad_hint">开启后不再直通键盘/鼠标事件，而是创建虚拟手柄：WASD→左摇杆，鼠标移动→右摇杆，空格→A 跳跃，鼠标左键/J→X 攻击，鼠标右键/左Shift→B 冲刺，F→Y 互动，E→RB 元素战技，Q→RT 元素爆发，1/2/3/4→十字键切换角色，Esc→Start，Tab→Select，鼠标中键→R3。关闭后恢复键盘/鼠标直通。切换设置会自动重启当前目标的输入会话。</string>
+    <string name="gamepad_hint">开启后不再直通键盘/鼠标事件，而是创建虚拟手柄。默认映射：WASD→左摇杆，鼠标移动→右摇杆，空格→A 跳跃，鼠标左键/J→X 攻击，鼠标右键/左Shift→B 冲刺，F→Y 互动，E→RB 元素战技，Q→RT 元素爆发，1/2/3/4→十字键切换角色，Esc→Start，Tab→Select，鼠标中键→R3。可点击下方按钮自定义虚拟按键映射。关闭后恢复键盘/鼠标直通。切换设置会自动重启当前目标的输入会话。</string>
+    <string name="mapping_title">虚拟按键映射</string>
+    <string name="mapping_edit">编辑虚拟手柄按键映射</string>
+    <string name="mapping_hint">选择手柄动作后，再按下一个物理按键或选择鼠标按键即可添加映射。同一个输入可映射多个动作，多个输入也可映射同一动作。修改后自动保存，返回目标应用时生效。</string>
+    <string name="mapping_add">添加映射</string>
+    <string name="mapping_reset">恢复默认映射</string>
+    <string name="mapping_done">完成</string>
+    <string name="mapping_empty">暂无映射，请点击“添加映射”</string>
+    <string name="mapping_choose_action">选择手柄动作</string>
+    <string name="mapping_choose_source">选择物理输入类型</string>
+    <string name="mapping_capture_key">捕获键盘按键</string>
+    <string name="mapping_mouse_button">选择鼠标按键</string>
+    <string name="mapping_capture_hint">请按下要映射的物理按键</string>
+    <string name="mapping_capture_message">按下键盘上的任意按键（Esc 也可被捕获），点击取消退出。</string>
+    <string name="mapping_no_scancode">该按键没有扫描码，无法映射</string>
+    <string name="mapping_duplicate">该映射已存在</string>
+    <string name="mapping_reset_done">已恢复默认映射</string>
+    <string name="mapping_clear">清空映射</string>
 
     <string name="targets_title">目标应用（可添加多个）</string>
     <string name="add_app">添加应用</string>

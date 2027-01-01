@@ -142,6 +142,11 @@ public class MainActivity extends Activity {
         gamepadHint.setPadding(dp(6), 0, dp(6), dp(8));
         gamepadHint.setLineSpacing(dp(2), 1f);
         root.addView(gamepadHint);
+        Button editMapping = new Button(this);
+        editMapping.setText(R.string.mapping_edit);
+        editMapping.setOnClickListener(v -> startActivity(
+                new Intent(this, MappingActivity.class)));
+        root.addView(editMapping, new LinearLayout.LayoutParams(-1, -2));
 
         LinearLayout statusButtons = new LinearLayout(this);
         statusButtons.setOrientation(LinearLayout.HORIZONTAL);
