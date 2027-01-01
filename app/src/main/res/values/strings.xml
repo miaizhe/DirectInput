@@ -40,6 +40,14 @@
 
     <string name="open_accessibility">打开无障碍设置</string>
     <string name="open_overlay_permission">授权悬浮窗权限</string>
+    <string name="about_open">关于 DirectInput</string>
+    <string name="about_subtitle">把键盘鼠标直接交给指定应用的独立工具</string>
+    <string name="about_version">版本</string>
+    <string name="about_package">包名</string>
+    <string name="about_signature">签名 SHA-256</string>
+    <string name="about_description">支持多目标应用、Root（EVIOCGRAB 独占抓取 + uinput 虚拟键盘/鼠标/手柄）、LSPosed 系统按键放行、可自定义虚拟手柄按键映射，以及无物理键盘时自动显示的屏幕虚拟手柄（含双摇杆视角控制）。\n\n每次 CI 构建都使用仓库 Secrets 中的同一个 release keystore 签名，因此后续版本可以直接覆盖安装升级（前提是此签名指纹一致）。</string>
+    <string name="about_repo">开源地址</string>
+    <string name="about_license">本应用参考 Anland 沉浸模式设计，遵循 GPLv3 许可证分发。</string>
     <string name="publish_config">重新发布配置到 Root / LSPosed</string>
     <string name="check_root">检测 Root</string>
     <string name="overlay_switch">无物理键盘时显示屏幕虚拟手柄</string>

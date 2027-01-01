@@ -102,9 +102,24 @@ DirectInput/
 ```
 
 也可以通过 GitHub Actions 编译：`.github/workflows/build.yml` 会在推送代码或手动触发
-`workflow_dispatch` 后自动构建 **Release** APK（使用 debug keystore 签名），并上传
-artifact `DirectInput`（`DirectInput-release.apk`）。推送 tag 时会创建 GitHub Release
-并附加该 APK。
+`workflow_dispatch` 后自动构建 **Release** APK，并上传 artifact `DirectInput`
+（`DirectInput-release.apk`）。推送 tag 时会创建 GitHub Release 并附加该 APK。
+
+### 固定签名
+
+每次 CI 构建都使用仓库 Secrets 中保存的**同一个 release keystore** 签名，保证后续版本
+可以直接覆盖安装升级。需要在仓库 Settings → Secrets and variables → Actions 配置：
+
+- `KEYSTORE_BASE64`：PKCS12/JKS keystore 的 Base64 内容；
+- `KEYSTORE_PASSWORD`：keystore 密码；
+- `KEY_ALIAS`：key alias；
+- `KEY_PASSWORD`：key 密码。
+
+工作流会解码 keystore 到临时目录，传入 Gradle 的 injected signing 参数签名，并在构建日志中
+打印 `apksigner verify --print-certs` 的证书指纹以便核对。应用内“关于 DirectInput”页面
+也会显示当前 APK 的版本、签名证书 SHA-256 指纹和开源地址。
+
+`versionCode` 由 git 提交数量自动生成，`versionName` 带当前短提交哈希，保证每次构建版本号递增。
 
 `app/build.gradle` 中：
 - `useLegacyPackaging = true` 让 Android 把 `libinputdirect.so` 解压为可执行文件，`su -c` 才能直接运行；

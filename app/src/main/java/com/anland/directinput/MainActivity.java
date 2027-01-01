@@ -219,6 +219,11 @@ public class MainActivity extends Activity {
         publishParams.topMargin = dp(8);
         root.addView(publish, publishParams);
 
+        Button about = new Button(this);
+        about.setText(R.string.about_open);
+        about.setOnClickListener(v -> startActivity(new Intent(this, AboutActivity.class)));
+        root.addView(about, new LinearLayout.LayoutParams(-1, -2));
+
         TextView hint = new TextView(this);
         hint.setText(R.string.hint);
         hint.setTextSize(12);
