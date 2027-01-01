@@ -14,6 +14,8 @@ import android.content.pm.ResolveInfo;
 import android.graphics.Typeface;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
 import android.net.Uri;
 import android.provider.Settings;
 import android.view.Gravity;
@@ -55,6 +57,9 @@ public class MainActivity extends Activity {
     private TextView statusView;
     private TextView stateView;
     private LinearLayout targetsContainer;
+    private final Handler mainHandler = new Handler(Looper.getMainLooper());
+    private AlertDialog disclaimerDialog;
+    private Runnable disclaimerCountdown;
 
     private final BroadcastReceiver stateReceiver = new BroadcastReceiver() {
         @Override
@@ -75,16 +80,66 @@ public class MainActivity extends Activity {
     private void showDisclaimerIfNeeded() {
         if (prefs.disclaimerAccepted())
             return;
-        new AlertDialog.Builder(this)
+        cancelDisclaimerCountdown();
+        disclaimerDialog = new AlertDialog.Builder(this)
                 .setTitle(R.string.disclaimer_title)
                 .setMessage(R.string.disclaimer_text)
                 .setCancelable(false)
-                .setPositiveButton(R.string.disclaimer_accept, (dialog, which) -> {
-                    prefs.setDisclaimerAccepted(true);
-                    Prefs.publishAsync(getApplicationContext());
+                .setPositiveButton(R.string.disclaimer_accept, null)
+                .setNegativeButton(R.string.disclaimer_decline, (dialog, which) -> {
+                    finish();
                 })
-                .setNegativeButton(R.string.disclaimer_decline, (dialog, which) -> finish())
-                .show();
+                .create();
+        disclaimerDialog.setOnShowListener(dialog -> {
+            Button accept = disclaimerDialog.getButton(AlertDialog.BUTTON_POSITIVE);
+            accept.setEnabled(false);
+            final int[] remaining = {10};
+            accept.setText(getString(R.string.disclaimer_accept_countdown, remaining[0]));
+            disclaimerCountdown = new Runnable() {
+                @Override
+                public void run() {
+                    if (disclaimerDialog == null || !disclaimerDialog.isShowing())
+                        return;
+                    remaining[0]--;
+                    if (remaining[0] <= 0) {
+                        accept.setEnabled(true);
+                        accept.setText(R.string.disclaimer_accept);
+                    } else {
+                        accept.setText(getString(R.string.disclaimer_accept_countdown,
+                                remaining[0]));
+                        mainHandler.postDelayed(this, 1000);
+                    }
+                }
+            };
+            mainHandler.postDelayed(disclaimerCountdown, 1000);
+            accept.setOnClickListener(v -> {
+                prefs.setDisclaimerAccepted(true);
+                Prefs.publishAsync(getApplicationContext());
+                cancelDisclaimerCountdown();
+            });
+        });
+        disclaimerDialog.setOnDismissListener(dialog -> cancelDisclaimerCountdown());
+        disclaimerDialog.show();
+    }
+
+    private void cancelDisclaimerCountdown() {
+        if (disclaimerCountdown != null) {
+            mainHandler.removeCallbacks(disclaimerCountdown);
+            disclaimerCountdown = null;
+        }
+        if (disclaimerDialog != null && disclaimerDialog.isShowing()) {
+            try {
+                disclaimerDialog.dismiss();
+            } catch (Exception ignored) {
+            }
+        }
+        disclaimerDialog = null;
+    }
+
+    @Override
+    protected void onDestroy() {
+        cancelDisclaimerCountdown();
+        super.onDestroy();
     }
 
     private void showDisclaimerDialog() {

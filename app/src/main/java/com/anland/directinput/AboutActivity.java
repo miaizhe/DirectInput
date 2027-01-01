@@ -94,7 +94,19 @@ public class AboutActivity extends Activity {
         disclaimer.setLineSpacing(dp(2), 1f);
         disclaimer.setPadding(dp(10), dp(8), dp(10), dp(8));
         disclaimer.setBackgroundColor(0xFFFFF3E0);
+        disclaimer.setTextIsSelectable(true);
         root.addView(disclaimer, new LinearLayout.LayoutParams(-1, -2));
+
+        Button viewDisclaimer = new Button(this);
+        viewDisclaimer.setText(R.string.disclaimer_title);
+        viewDisclaimer.setOnClickListener(v -> new android.app.AlertDialog.Builder(this)
+                .setTitle(R.string.disclaimer_title)
+                .setMessage(R.string.disclaimer_text)
+                .setPositiveButton(R.string.disclaimer_close, null)
+                .show());
+        LinearLayout.LayoutParams disclaimerBtnParams = new LinearLayout.LayoutParams(-1, -2);
+        disclaimerBtnParams.topMargin = dp(8);
+        root.addView(viewDisclaimer, disclaimerBtnParams);
 
         TextView repoLabel = new TextView(this);
         repoLabel.setText(R.string.about_repo);
