@@ -81,6 +81,21 @@ public class AboutActivity extends Activity {
         desc.setPadding(0, dp(18), 0, dp(10));
         root.addView(desc);
 
+        TextView disclaimerTitle = new TextView(this);
+        disclaimerTitle.setText(R.string.disclaimer_heading);
+        disclaimerTitle.setTextSize(15);
+        disclaimerTitle.setTypeface(Typeface.DEFAULT_BOLD);
+        disclaimerTitle.setPadding(0, dp(10), 0, dp(4));
+        root.addView(disclaimerTitle);
+
+        TextView disclaimer = new TextView(this);
+        disclaimer.setText(R.string.disclaimer_text);
+        disclaimer.setTextSize(12);
+        disclaimer.setLineSpacing(dp(2), 1f);
+        disclaimer.setPadding(dp(10), dp(8), dp(10), dp(8));
+        disclaimer.setBackgroundColor(0xFFFFF3E0);
+        root.addView(disclaimer, new LinearLayout.LayoutParams(-1, -2));
+
         TextView repoLabel = new TextView(this);
         repoLabel.setText(R.string.about_repo);
         repoLabel.setTextSize(13);

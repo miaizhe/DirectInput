@@ -69,6 +69,30 @@ public class MainActivity extends Activity {
         prefs = new Prefs(this);
         buildUi();
         requestNotificationPermissionIfNeeded();
+        showDisclaimerIfNeeded();
+    }
+
+    private void showDisclaimerIfNeeded() {
+        if (prefs.disclaimerAccepted())
+            return;
+        new AlertDialog.Builder(this)
+                .setTitle(R.string.disclaimer_title)
+                .setMessage(R.string.disclaimer_text)
+                .setCancelable(false)
+                .setPositiveButton(R.string.disclaimer_accept, (dialog, which) -> {
+                    prefs.setDisclaimerAccepted(true);
+                    Prefs.publishAsync(getApplicationContext());
+                })
+                .setNegativeButton(R.string.disclaimer_decline, (dialog, which) -> finish())
+                .show();
+    }
+
+    private void showDisclaimerDialog() {
+        new AlertDialog.Builder(this)
+                .setTitle(R.string.disclaimer_title)
+                .setMessage(R.string.disclaimer_text)
+                .setPositiveButton(R.string.disclaimer_close, null)
+                .show();
     }
 
     @Override
@@ -256,6 +280,11 @@ public class MainActivity extends Activity {
         LinearLayout.LayoutParams publishParams = new LinearLayout.LayoutParams(-1, -2);
         publishParams.topMargin = dp(8);
         root.addView(publish, publishParams);
+
+        Button disclaimer = new Button(this);
+        disclaimer.setText(R.string.disclaimer_open);
+        disclaimer.setOnClickListener(v -> showDisclaimerDialog());
+        root.addView(disclaimer, new LinearLayout.LayoutParams(-1, -2));
 
         Button about = new Button(this);
         about.setText(R.string.about_open);

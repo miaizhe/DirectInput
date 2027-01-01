@@ -78,6 +78,13 @@
     <string name="about_description">支持多目标应用、Root（EVIOCGRAB 独占抓取 + uinput 虚拟键盘/鼠标/手柄）、LSPosed 系统按键放行、可自定义虚拟手柄按键映射，以及无物理键盘时自动显示的屏幕虚拟手柄（含双摇杆视角控制）。\n\n每次 CI 构建都使用仓库 Secrets 中的同一个 release keystore 签名，因此后续版本可以直接覆盖安装升级（前提是此签名指纹一致）。</string>
     <string name="about_repo">开源地址</string>
     <string name="about_license">本应用参考 Anland 沉浸模式设计，遵循 GPLv3 许可证分发。</string>
+    <string name="disclaimer_open">软件声明</string>
+    <string name="disclaimer_heading">软件声明 / 免责声明</string>
+    <string name="disclaimer_title">软件声明与免责声明</string>
+    <string name="disclaimer_accept">我已阅读并同意</string>
+    <string name="disclaimer_decline">不同意并退出</string>
+    <string name="disclaimer_close">关闭</string>
+    <string name="disclaimer_text">本软件（键鼠直通 DirectInput）仅供个人学习、研究、调试以及在合法拥有或获授权的设备上进行输入辅助使用。\n\n重要风险提示：本软件会通过 Root（EVIOCGRAB + uinput 虚拟输入设备）、LSPosed 或悬浮窗等方式接管/模拟输入。在包含反作弊系统、行为检测、虚拟输入检测、外设检测或类似机制的游戏及其他应用中使用本软件，可能违反该应用的《用户协议》《服务条款》或反作弊政策，并可能导致账号被警告、限制、封禁、进度或数据丢失，以及设备或系统异常等风险。\n\n使用者应自行评估目标应用的相关规则与风险，并自行承担使用本软件产生的一切后果和责任。开发者不对因使用、误用或无法使用本软件而导致的任何账号处罚、封禁、数据丢失、设备损坏、法律责任或其他直接/间接损失承担责任。\n\n请遵守所在地区法律法规及目标应用的服务条款。如不同意本声明或无法承担相关风险，请立即停止使用并卸载本软件。</string>
     <string name="publish_config">重新发布配置到 Root / LSPosed</string>
     <string name="check_root">检测 Root</string>
     <string name="overlay_switch">无物理键盘时显示屏幕虚拟手柄</string>

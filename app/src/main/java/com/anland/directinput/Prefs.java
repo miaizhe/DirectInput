@@ -28,6 +28,7 @@ final class Prefs {
     static final String KEY_BLOCK_SYSTEM = "block_system_keys";
     static final String KEY_GAMEPAD = "gamepad_mode";
     static final String KEY_OVERLAY = "overlay_enabled";
+    static final String KEY_DISCLAIMER = "disclaimer_accepted";
     static final String KEY_TARGETS = "targets";
 
     static final String CONFIG_DIR = "/data/adb/direct_input";
@@ -98,6 +99,15 @@ final class Prefs {
 
     void setOverlayEnabled(boolean value) {
         sp.edit().putBoolean(KEY_OVERLAY, value).apply();
+    }
+
+    /** User must explicitly accept the anti-cheat / game usage disclaimer once. */
+    boolean disclaimerAccepted() {
+        return sp.getBoolean(KEY_DISCLAIMER, false);
+    }
+
+    void setDisclaimerAccepted(boolean value) {
+        sp.edit().putBoolean(KEY_DISCLAIMER, value).apply();
     }
 
     Set<String> targets() {
