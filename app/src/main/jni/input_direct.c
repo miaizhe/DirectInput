@@ -132,6 +132,7 @@ static int g_mouse_fd = -1;
 static int g_gamepad_fd = -1;
 static bool g_filter_system;
 static bool g_gamepad_mode;
+static bool g_allow_empty_devices;
 static volatile sig_atomic_t g_quit;
 static volatile sig_atomic_t g_got_signal;
 
@@ -140,6 +141,12 @@ static unsigned long g_phys_key_down[NBITS(KEY_MAX)];
 static unsigned long g_gamepad_key_down[NBITS(KEY_MAX)];
 static bool g_action_state[GP_ACTION_COUNT + 1];
 static bool g_overlay_action_state[GP_ACTION_COUNT + 1];
+static unsigned long g_overlay_raw_down[NBITS(KEY_MAX)];
+static bool g_overlay_stick_up, g_overlay_stick_down;
+static bool g_overlay_stick_left, g_overlay_stick_right;
+static int g_mouse_vx, g_mouse_vy;
+static long g_mouse_acc_x, g_mouse_acc_y;
+static long g_mouse_next_emit;
 static struct gamepad_rule g_rules[MAX_GAMEPAD_RULES];
 static int g_nrules;
 static int g_left_x, g_left_y;
@@ -517,6 +524,94 @@ static void apply_gamepad_actions(void)
         emit_sync(g_gamepad_fd);
 }
 
+static int action_to_keyboard_code(int action)
+{
+    switch (action) {
+    case GP_ACTION_A: return KEY_SPACE;
+    case GP_ACTION_B: return KEY_LEFTSHIFT;
+    case GP_ACTION_X: return BTN_LEFT;
+    case GP_ACTION_Y: return KEY_F;
+    case GP_ACTION_LB: return KEY_R;
+    case GP_ACTION_RB: return KEY_E;
+    case GP_ACTION_LT: return KEY_LEFTCTRL;
+    case GP_ACTION_RT: return KEY_Q;
+    case GP_ACTION_START: return KEY_ESC;
+    case GP_ACTION_SELECT: return KEY_TAB;
+    case GP_ACTION_L3: return KEY_C;
+    case GP_ACTION_R3: return BTN_MIDDLE;
+    case GP_ACTION_DPAD_UP: return KEY_1;
+    case GP_ACTION_DPAD_DOWN: return KEY_3;
+    case GP_ACTION_DPAD_LEFT: return KEY_4;
+    case GP_ACTION_DPAD_RIGHT: return KEY_2;
+    case GP_ACTION_LS_UP: return KEY_W;
+    case GP_ACTION_LS_DOWN: return KEY_S;
+    case GP_ACTION_LS_LEFT: return KEY_A;
+    case GP_ACTION_LS_RIGHT: return KEY_D;
+    default: return -1;
+    }
+}
+
+static bool overlay_action_is_ls_stick(int action)
+{
+    switch (action) {
+    case GP_ACTION_LS_UP: return g_overlay_stick_up;
+    case GP_ACTION_LS_DOWN: return g_overlay_stick_down;
+    case GP_ACTION_LS_LEFT: return g_overlay_stick_left;
+    case GP_ACTION_LS_RIGHT: return g_overlay_stick_right;
+    default: return false;
+    }
+}
+
+static void emit_overlay_raw_key(int code, bool pressed)
+{
+    if (code < 0 || code > KEY_MAX || (code >= 0 && code <= KEY_MAX
+            && TEST_BIT(code, g_overlay_raw_down) == pressed))
+        return;
+    int fd = is_pointer_button(code) ? g_mouse_fd : g_kbd_fd;
+    if (fd < 0)
+        return;
+    if (pressed)
+        g_overlay_raw_down[code / BITS_PER_LONG] |= 1UL << (code % BITS_PER_LONG);
+    else
+        g_overlay_raw_down[code / BITS_PER_LONG] &= ~(1UL << (code % BITS_PER_LONG));
+    emit_event(fd, EV_KEY, (unsigned short)code, pressed ? 1 : 0);
+    emit_sync(fd);
+}
+
+static void refresh_overlay_raw_code(int code)
+{
+    if (code < 0)
+        return;
+    bool active = false;
+    for (int action = 1; action <= GP_ACTION_COUNT; action++) {
+        if (!g_overlay_action_state[action] && !overlay_action_is_ls_stick(action))
+            continue;
+        if (action_to_keyboard_code(action) == code) {
+            active = true;
+            break;
+        }
+    }
+    emit_overlay_raw_key(code, active);
+}
+
+static void release_overlay_raw_keys(void)
+{
+    for (int code = 0; code <= KEY_MAX; code++) {
+        if (!TEST_BIT(code, g_overlay_raw_down))
+            continue;
+        int fd = is_pointer_button(code) ? g_mouse_fd : g_kbd_fd;
+        emit_event(fd, EV_KEY, (unsigned short)code, 0);
+        emit_sync(fd);
+    }
+    memset(g_overlay_raw_down, 0, sizeof(g_overlay_raw_down));
+    memset(g_overlay_action_state, 0, sizeof(g_overlay_action_state));
+    g_overlay_stick_up = g_overlay_stick_down = false;
+    g_overlay_stick_left = g_overlay_stick_right = false;
+    g_mouse_vx = g_mouse_vy = 0;
+    g_mouse_acc_x = g_mouse_acc_y = 0;
+    g_mouse_next_emit = 0;
+}
+
 static void apply_overlay_action(int action, bool pressed)
 {
     if (action <= GP_ACTION_NONE || action > GP_ACTION_COUNT)
@@ -524,17 +619,76 @@ static void apply_overlay_action(int action, bool pressed)
     if (g_overlay_action_state[action] == pressed)
         return;
     g_overlay_action_state[action] = pressed;
-    apply_gamepad_actions();
+    if (g_gamepad_mode)
+        apply_gamepad_actions();
+    else
+        refresh_overlay_raw_code(action_to_keyboard_code(action));
+}
+
+static void emit_overlay_mouse_motion(long now)
+{
+    if (g_gamepad_mode || g_mouse_fd < 0)
+        return;
+    if (g_mouse_vx == 0 && g_mouse_vy == 0)
+        return;
+    if (g_mouse_next_emit == 0)
+        g_mouse_next_emit = now;
+    if (now < g_mouse_next_emit)
+        return;
+    g_mouse_next_emit = now + 16;
+    g_mouse_acc_x += (long)g_mouse_vx * 12;
+    g_mouse_acc_y += (long)g_mouse_vy * 12;
+    int dx = (int)(g_mouse_acc_x / 32768);
+    int dy = (int)(g_mouse_acc_y / 32768);
+    g_mouse_acc_x -= (long)dx * 32768;
+    g_mouse_acc_y -= (long)dy * 32768;
+    if (dx == 0 && dy == 0)
+        return;
+    emit_event(g_mouse_fd, EV_REL, REL_X, dx);
+    emit_event(g_mouse_fd, EV_REL, REL_Y, dy);
+    emit_sync(g_mouse_fd);
 }
 
 static void apply_overlay_sticks(int lx, int ly, int rx, int ry)
 {
-    if (g_gamepad_fd < 0)
-        return;
     lx = clamp_value(lx, -32768, 32767);
     ly = clamp_value(ly, -32768, 32767);
     rx = clamp_value(rx, -32768, 32767);
     ry = clamp_value(ry, -32768, 32767);
+
+    if (!g_gamepad_mode) {
+        const int deadzone = 11500;
+        bool up = ly < -deadzone, down = ly > deadzone;
+        bool left = lx < -deadzone, right = lx > deadzone;
+        if (up != g_overlay_stick_up) {
+            g_overlay_stick_up = up;
+            refresh_overlay_raw_code(KEY_W);
+        }
+        if (down != g_overlay_stick_down) {
+            g_overlay_stick_down = down;
+            refresh_overlay_raw_code(KEY_S);
+        }
+        if (left != g_overlay_stick_left) {
+            g_overlay_stick_left = left;
+            refresh_overlay_raw_code(KEY_A);
+        }
+        if (right != g_overlay_stick_right) {
+            g_overlay_stick_right = right;
+            refresh_overlay_raw_code(KEY_D);
+        }
+        g_mouse_vx = rx;
+        g_mouse_vy = ry;
+        if (rx == 0 && ry == 0) {
+            g_mouse_acc_x = 0;
+            g_mouse_acc_y = 0;
+            g_mouse_next_emit = 0;
+        } else {
+            g_mouse_next_emit = 0;
+        }
+        return;
+    }
+    if (g_gamepad_fd < 0)
+        return;
     g_overlay_lx = lx;
     g_overlay_ly = ly;
     g_overlay_l_active = lx != 0 || ly != 0;
@@ -757,6 +911,7 @@ static void release_gamepad_all(void)
     g_overlay_r_active = false;
     g_rs_x_accum = g_rs_y_accum = 0;
     g_rs_sent = false;
+    release_overlay_raw_keys();
 }
 
 static void handle_gamepad_event(const struct input_event *ev)
@@ -814,6 +969,7 @@ static void release_all_keys(void)
         emit_sync(fd);
     }
     memset(g_key_down, 0, sizeof(g_key_down));
+    release_overlay_raw_keys();
 }
 
 static void update_escape_chord(int code, int value)
@@ -1046,6 +1202,8 @@ int main(int argc, char **argv)
             g_filter_system = true;
         else if (strcmp(argv[i], "--gamepad") == 0)
             g_gamepad_mode = true;
+        else if (strcmp(argv[i], "--overlay") == 0)
+            g_allow_empty_devices = true;
         else if (strcmp(argv[i], "--mapping") == 0 && i + 1 < argc)
             mapping_path = argv[++i];
         /* dinput_token=... is only for the app's last-resort pkill. */
@@ -1091,7 +1249,7 @@ int main(int argc, char **argv)
     usleep(150 * 1000);
 
     scan_devices();
-    if (g_ndevs == 0 && !g_gamepad_mode) {
+    if (g_ndevs == 0 && !g_gamepad_mode && !g_allow_empty_devices) {
         printf("ERROR no_devices\n");
         fflush(stdout);
         teardown();
@@ -1125,6 +1283,14 @@ int main(int argc, char **argv)
         int timeout = POLL_SLICE_MS;
         if (g_gamepad_mode && g_rs_sent) {
             long remaining = g_rs_release_at - now_ms();
+            if (remaining < 0)
+                remaining = 0;
+            if (remaining < timeout)
+                timeout = (int)remaining;
+        }
+        if (!g_gamepad_mode && (g_mouse_vx != 0 || g_mouse_vy != 0)) {
+            long now = now_ms();
+            long remaining = g_mouse_next_emit == 0 ? 0 : g_mouse_next_emit - now;
             if (remaining < 0)
                 remaining = 0;
             if (remaining < timeout)
@@ -1196,6 +1362,8 @@ int main(int argc, char **argv)
         long now = now_ms();
         if (g_gamepad_mode)
             gamepad_release_right_stick(now);
+        else
+            emit_overlay_mouse_motion(now);
         if (now - last_heartbeat > HEARTBEAT_TIMEOUT_MS) {
             reason = "stalled";
             break;
@@ -1203,7 +1371,8 @@ int main(int argc, char **argv)
         if (now - last_scan >= RESCAN_INTERVAL_MS) {
             last_scan = now;
             scan_devices();
-            if (!g_gamepad_mode && g_ndevs == 0 && g_nwatches == 0) {
+            if (!g_gamepad_mode && !g_allow_empty_devices
+                    && g_ndevs == 0 && g_nwatches == 0) {
                 reason = "no_devices";
                 break;
             }

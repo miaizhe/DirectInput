@@ -32,16 +32,18 @@ final class VirtualGamepadOverlay {
     private final Context context;
     private final WindowManager wm;
     private final Sink sink;
+    private final LayoutStore.Layout layout;
     private final List<View> views = new ArrayList<>();
     private final boolean[] pressedActions = new boolean[MappingStore.ACTION_LS_RIGHT + 1];
     private final float density;
     private int lx, ly, rx, ry;
     private boolean shown;
 
-    VirtualGamepadOverlay(Context context, Sink sink) {
+    VirtualGamepadOverlay(Context context, Sink sink, LayoutStore.Layout layout) {
         this.context = context.getApplicationContext();
         this.wm = context.getSystemService(WindowManager.class);
         this.sink = sink;
+        this.layout = layout;
         this.density = context.getResources().getDisplayMetrics().density;
     }
 
@@ -72,48 +74,22 @@ final class VirtualGamepadOverlay {
             int rightY = Math.max(dp(72), height / 2 - rightSize / 2 - dp(30));
             addView(new StickView(true), rightX, rightY, rightSize, rightSize);
 
-            // D-pad next to the left joystick.
-            int dpadSize = dp(42);
-            int dpadCx = dp(300);
-            int dpadCy = height - dp(88);
-            addButton("↑", MappingStore.ACTION_DPAD_UP,
-                    dpadCx - dpadSize / 2, dpadCy - dpadSize / 2 - dp(44), dpadSize, 15);
-            addButton("↓", MappingStore.ACTION_DPAD_DOWN,
-                    dpadCx - dpadSize / 2, dpadCy - dpadSize / 2 + dp(44), dpadSize, 15);
-            addButton("←", MappingStore.ACTION_DPAD_LEFT,
-                    dpadCx - dpadSize / 2 - dp(44), dpadCy - dpadSize / 2, dpadSize, 15);
-            addButton("→", MappingStore.ACTION_DPAD_RIGHT,
-                    dpadCx - dpadSize / 2 + dp(44), dpadCy - dpadSize / 2, dpadSize, 15);
-
-            // Face buttons bottom-right: A bottom, B right, X left, Y top.
-            int faceSize = dp(52);
-            int faceCx = width - dp(96);
-            int faceCy = height - dp(104);
-            addButton("A\n跳", MappingStore.ACTION_A,
-                    faceCx - faceSize / 2, faceCy + dp(42) - faceSize / 2, faceSize, 12);
-            addButton("B\n冲", MappingStore.ACTION_B,
-                    faceCx + dp(42) - faceSize / 2, faceCy - faceSize / 2, faceSize, 12);
-            addButton("X\n攻", MappingStore.ACTION_X,
-                    faceCx - dp(42) - faceSize / 2, faceCy - faceSize / 2, faceSize, 12);
-            addButton("Y\n互", MappingStore.ACTION_Y,
-                    faceCx - faceSize / 2, faceCy - dp(42) - faceSize / 2, faceSize, 12);
-
-            // Shoulder/trigger row top-right.
-            int shoulderSize = dp(50);
-            int topY = dp(16);
-            addButton("LT", MappingStore.ACTION_LT, width - dp(404), topY, shoulderSize, 12);
-            addButton("RT", MappingStore.ACTION_RT, width - dp(340), topY, shoulderSize, 12);
-            addButton("LB", MappingStore.ACTION_LB, width - dp(276), topY, shoulderSize, 12);
-            addButton("RB", MappingStore.ACTION_RB, width - dp(212), topY, shoulderSize, 12);
-
-            // Start / Select top-left.
-            addButton("Select", MappingStore.ACTION_SELECT, dp(16), topY, shoulderSize, 10);
-            addButton("Start", MappingStore.ACTION_START, dp(76), topY, shoulderSize, 10);
-
-            // R3 (elemental sight) beside the right joystick.
-            int r3Size = dp(44);
-            addButton("R3", MappingStore.ACTION_R3,
-                    rightX - dp(56), rightY + rightSize / 2 - r3Size / 2, r3Size, 11);
+            // Custom buttons from the selected layout profile (normalized
+            // positions relative to the full screen).
+            LayoutStore.Layout activeLayout = layout != null
+                    ? layout : LayoutStore.defaultLayout(context);
+            for (LayoutStore.ButtonSpec spec : activeLayout.buttons) {
+                boolean dpad = spec.action >= MappingStore.ACTION_DPAD_UP
+                        && spec.action <= MappingStore.ACTION_DPAD_RIGHT;
+                int size = dp(dpad ? 44 : 52);
+                int cx = Math.round(spec.x * width);
+                int cy = Math.round(spec.y * height);
+                int margin = dp(4);
+                cx = Math.max(size / 2 + margin, Math.min(width - size / 2 - margin, cx));
+                cy = Math.max(size / 2 + margin, Math.min(height - size / 2 - margin, cy));
+                addButton(spec.label, spec.action, cx - size / 2, cy - size / 2,
+                        size, dpad ? 15 : 12);
+            }
 
             shown = true;
         } catch (Throwable t) {

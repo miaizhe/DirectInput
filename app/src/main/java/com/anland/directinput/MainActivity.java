@@ -21,6 +21,8 @@ import android.view.accessibility.AccessibilityManager;
 import android.widget.Button;
 import android.widget.EditText;
 import android.widget.LinearLayout;
+import android.widget.RadioButton;
+import android.widget.RadioGroup;
 import android.widget.ScrollView;
 import android.widget.Switch;
 import android.widget.TextView;
@@ -46,7 +48,9 @@ public class MainActivity extends Activity {
     private Switch rootSwitch;
     private Switch lspSwitch;
     private Switch blockSwitch;
-    private Switch gamepadSwitch;
+    private RadioGroup modeGroup;
+    private RadioButton modeGamepad;
+    private RadioButton modeKeyboard;
     private Switch overlaySwitch;
     private TextView statusView;
     private TextView stateView;
@@ -140,7 +144,36 @@ public class MainActivity extends Activity {
         rootSwitch = addSwitch(root, R.string.root_switch, () -> prefs.setRootEnabled(rootSwitch.isChecked()));
         lspSwitch = addSwitch(root, R.string.lsp_switch, () -> prefs.setLspEnabled(lspSwitch.isChecked()));
         blockSwitch = addSwitch(root, R.string.block_switch, () -> prefs.setBlockSystemKeys(blockSwitch.isChecked()));
-        gamepadSwitch = addSwitch(root, R.string.gamepad_switch, () -> prefs.setGamepadMode(gamepadSwitch.isChecked()));
+
+        TextView modeTitle = new TextView(this);
+        modeTitle.setText(R.string.mode_title);
+        modeTitle.setTextSize(15);
+        modeTitle.setPadding(0, dp(8), 0, 0);
+        root.addView(modeTitle);
+        modeGroup = new RadioGroup(this);
+        modeGroup.setOrientation(RadioGroup.HORIZONTAL);
+        modeGamepad = new RadioButton(this);
+        modeGamepad.setText(R.string.mode_gamepad);
+        modeGamepad.setTextSize(15);
+        modeKeyboard = new RadioButton(this);
+        modeKeyboard.setText(R.string.mode_keyboard);
+        modeKeyboard.setTextSize(15);
+        modeGroup.addView(modeGamepad);
+        modeGroup.addView(modeKeyboard);
+        modeGroup.setOnCheckedChangeListener((group, checkedId) -> {
+            if (updating)
+                return;
+            prefs.setGamepadMode(modeGamepad.isChecked());
+            Prefs.publishAsync(getApplicationContext());
+            DirectInputController.get(this).onConfigChanged();
+        });
+        root.addView(modeGroup);
+        TextView modeHint = new TextView(this);
+        modeHint.setText(R.string.mode_hint);
+        modeHint.setTextSize(12);
+        modeHint.setPadding(dp(6), 0, dp(6), dp(8));
+        modeHint.setLineSpacing(dp(2), 1f);
+        root.addView(modeHint);
         TextView gamepadHint = new TextView(this);
         gamepadHint.setText(R.string.gamepad_hint);
         gamepadHint.setTextSize(12);
@@ -152,6 +185,11 @@ public class MainActivity extends Activity {
         editMapping.setOnClickListener(v -> startActivity(
                 new Intent(this, MappingActivity.class)));
         root.addView(editMapping, new LinearLayout.LayoutParams(-1, -2));
+        Button editLayout = new Button(this);
+        editLayout.setText(R.string.layout_edit_open);
+        editLayout.setOnClickListener(v -> startActivity(
+                new Intent(this, LayoutEditorActivity.class)));
+        root.addView(editLayout, new LinearLayout.LayoutParams(-1, -2));
         overlaySwitch = addSwitch(root, R.string.overlay_switch,
                 () -> prefs.setOverlayEnabled(overlaySwitch.isChecked()));
         TextView overlayHint = new TextView(this);
@@ -258,7 +296,10 @@ public class MainActivity extends Activity {
         rootSwitch.setChecked(prefs.rootEnabled());
         lspSwitch.setChecked(prefs.lspEnabled());
         blockSwitch.setChecked(prefs.blockSystemKeys());
-        gamepadSwitch.setChecked(prefs.gamepadMode());
+        if (prefs.gamepadMode())
+            modeGamepad.setChecked(true);
+        else
+            modeKeyboard.setChecked(true);
         overlaySwitch.setChecked(prefs.overlayEnabled());
         updating = false;
     }
@@ -296,10 +337,17 @@ public class MainActivity extends Activity {
             row.setPadding(0, dp(8), 0, dp(8));
 
             TextView label = new TextView(this);
-            label.setText(labels.get(pkg) + "\n" + pkg);
+            label.setText(labels.get(pkg) + "\n" + pkg + "\n"
+                    + getString(R.string.layout_per_app) + "："
+                    + LayoutStore.displayNameForPackage(this, pkg));
             label.setTextSize(14);
             label.setLineSpacing(0f, 0.9f);
             row.addView(label, new LinearLayout.LayoutParams(0, -2, 1f));
+
+            Button layoutBtn = new Button(this);
+            layoutBtn.setText(R.string.layout_per_app);
+            layoutBtn.setOnClickListener(v -> showLayoutPickerFor(pkg));
+            row.addView(layoutBtn);
 
             Button remove = new Button(this);
             remove.setText(R.string.remove);
@@ -312,6 +360,26 @@ public class MainActivity extends Activity {
             row.addView(remove);
             targetsContainer.addView(row);
         }
+    }
+
+    private void showLayoutPickerFor(String pkg) {
+        List<LayoutStore.Layout> layouts = LayoutStore.loadAll(this);
+        String[] items = new String[layouts.size() + 1];
+        items[0] = getString(R.string.layout_follow_default,
+                LayoutStore.defaultName(this));
+        for (int i = 0; i < layouts.size(); i++)
+            items[i + 1] = layouts.get(i).name;
+        new AlertDialog.Builder(this)
+                .setTitle(getString(R.string.layout_pick_for_app, pkg))
+                .setItems(items, (dialog, which) -> {
+                    if (which == 0)
+                        LayoutStore.assignLayout(this, pkg, "");
+                    else
+                        LayoutStore.assignLayout(this, pkg, layouts.get(which - 1).name);
+                    refreshTargets();
+                })
+                .setNegativeButton(R.string.cancel, null)
+                .show();
     }
 
     private String labelFor(PackageManager pm, String pkg) {

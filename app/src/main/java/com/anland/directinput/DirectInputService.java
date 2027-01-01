@@ -151,17 +151,19 @@ public class DirectInputService extends Service {
         boolean want = activeTarget != null
                 && prefs.enabled()
                 && prefs.rootEnabled()
-                && prefs.gamepadMode()
                 && prefs.overlayEnabled()
                 && Settings.canDrawOverlays(this)
                 && !hasPhysicalKeyboard();
         if (want) {
-            if (overlay == null)
-                overlay = new VirtualGamepadOverlay(this, overlaySink);
+            if (overlay == null) {
+                LayoutStore.Layout layout = LayoutStore.forPackage(this, activeTarget);
+                overlay = new VirtualGamepadOverlay(this, overlaySink, layout);
+            }
             if (!overlay.isShown())
                 overlay.show();
-        } else if (overlay != null && overlay.isShown()) {
+        } else if (overlay != null) {
             overlay.hide();
+            overlay = null;
         }
     }
 
@@ -170,6 +172,7 @@ public class DirectInputService extends Service {
         super.onConfigurationChanged(newConfig);
         if (overlay != null && overlay.isShown())
             overlay.refreshLayout();
+        updateOverlayVisibility();
     }
 
     @Override
@@ -197,6 +200,10 @@ public class DirectInputService extends Service {
                 return START_NOT_STICKY;
             }
             stopSessionInternal(false);
+            if (overlay != null) {
+                overlay.hide();
+                overlay = null;
+            }
             activeTarget = target;
 
             Notification notification = buildNotification(target);
@@ -210,7 +217,7 @@ public class DirectInputService extends Service {
             if (prefs.rootEnabled()) {
                 session = new RootInputSession();
                 boolean ok = session.start(this, prefs.blockSystemKeys(),
-                        prefs.gamepadMode(), sessionListener);
+                        prefs.gamepadMode(), prefs.overlayEnabled(), sessionListener);
                 if (!ok) {
                     session = null;
                     DirectInputController.get(getApplicationContext())

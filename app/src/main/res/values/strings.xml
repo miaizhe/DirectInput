@@ -12,8 +12,38 @@
     <string name="root_switch">Root 抓取模式（EVIOCGRAB + uinput 转发）</string>
     <string name="lsp_switch">LSPosed 增强（屏蔽系统按键拦截）</string>
     <string name="block_switch">转发时过滤 Home / 最近任务等系统键</string>
-    <string name="gamepad_switch">键盘/鼠标 → 虚拟手柄（uinput）</string>
-    <string name="gamepad_hint">开启后不再直通键盘/鼠标事件，而是创建虚拟手柄。默认映射：WASD→左摇杆，鼠标移动→右摇杆，空格→A 跳跃，鼠标左键/J→X 攻击，鼠标右键/左Shift→B 冲刺，F→Y 互动，E→RB 元素战技，Q→RT 元素爆发，1/2/3/4→十字键切换角色，Esc→Start，Tab→Select，鼠标中键→R3。可点击下方按钮自定义虚拟按键映射。关闭后恢复键盘/鼠标直通。切换设置会自动重启当前目标的输入会话。</string>
+    <string name="gamepad_hint">手柄模式默认映射：WASD→左摇杆，鼠标移动→右摇杆，空格→A 跳跃，鼠标左键/J→X 攻击，鼠标右键/左Shift→B 冲刺，F→Y 互动，E→RB 元素战技，Q→RT 元素爆发，1/2/3/4→十字键切换角色，Esc→Start，Tab→Select，鼠标中键→R3。可点击下方按钮自定义虚拟按键映射和屏幕布局方案。切换模式会自动重启当前目标的输入会话。</string>
+    <string name="mode_title">输入模式</string>
+    <string name="mode_gamepad">手柄模式</string>
+    <string name="mode_keyboard">键盘模式</string>
+    <string name="mode_hint">手柄模式：把物理键鼠和屏幕虚拟按键映射为虚拟手柄；键盘模式：直通物理键鼠，同时屏幕虚拟按键会输出对应键盘/鼠标事件，左侧屏幕摇杆输出 WASD、右侧屏幕摇杆输出鼠标移动来转动视角。</string>
+    <string name="layout_edit_open">编辑屏幕按键布局方案</string>
+    <string name="layout_pick_for_app">为 %1$s 选择布局方案</string>
+    <string name="layout_follow_default">跟随默认布局（%1$s）</string>
+    <string name="layout_title">屏幕虚拟手柄布局</string>
+    <string name="layout_hint">每个方案可以自定义按键的显示文字、位置（屏幕宽高百分比）和功能，并可以添加或移除按键。方案可设为默认，也可在首页目标应用列表中为单独应用指定专属方案。</string>
+    <string name="layout_current_scheme">当前方案：%1$s（点击切换）</string>
+    <string name="layout_default_suffix"> · 默认</string>
+    <string name="layout_new">新建方案</string>
+    <string name="layout_rename">重命名</string>
+    <string name="layout_delete">删除</string>
+    <string name="layout_set_default">设为默认方案</string>
+    <string name="layout_default_set">已将 %1$s 设为默认方案</string>
+    <string name="layout_add_button">添加按键</string>
+    <string name="layout_save">保存方案</string>
+    <string name="layout_saved">已保存方案：%1$s</string>
+    <string name="layout_empty_buttons">该方案还没有按键，请点击“添加按键”</string>
+    <string name="layout_edit_button">编辑</string>
+    <string name="layout_choose_scheme">选择布局方案</string>
+    <string name="layout_name_hint">布局方案名称</string>
+    <string name="layout_name_empty">方案名称不能为空</string>
+    <string name="layout_name_duplicate">方案名称已存在</string>
+    <string name="layout_cannot_delete_last">至少保留一个布局方案</string>
+    <string name="layout_delete_confirm">确定删除布局方案“%1$s”吗？使用该方案的应用会回退到默认方案。</string>
+    <string name="layout_label_hint">按键显示文字（可用换行显示两行）</string>
+    <string name="layout_function_prefix">功能：%1$s（点击修改）</string>
+    <string name="layout_position_x">X 位置（屏幕宽度百分比）：%1$d%%</string>
+    <string name="layout_position_y">Y 位置（屏幕高度百分比）：%1$d%%</string>
     <string name="mapping_title">虚拟按键映射</string>
     <string name="mapping_edit">编辑虚拟手柄按键映射</string>
     <string name="mapping_hint">选择手柄动作后，再按下一个物理按键或选择鼠标按键即可添加映射。同一个输入可映射多个动作，多个输入也可映射同一动作。修改后自动保存，返回目标应用时生效。</string>
@@ -51,7 +81,7 @@
     <string name="publish_config">重新发布配置到 Root / LSPosed</string>
     <string name="check_root">检测 Root</string>
     <string name="overlay_switch">无物理键盘时显示屏幕虚拟手柄</string>
-    <string name="overlay_hint">开启后，在游戏/目标应用上会悬浮显示虚拟手柄：左侧摇杆移动、右侧摇杆控制视角，以及 A/B/X/Y/LB/RB/LT/RT/Start/Select/R3 和十字键，可直接点击或拖动屏幕操作。检测到物理键盘接入时自动隐藏。需要“显示在其他应用上层”权限。</string>
+    <string name="overlay_hint">开启后，在游戏/目标应用上会悬浮显示虚拟手柄按键：左侧摇杆移动、右侧摇杆控制视角。手柄模式下输出虚拟手柄事件；键盘模式下屏幕按键输出对应键盘/鼠标按键，左侧摇杆输出 WASD，右侧摇杆输出鼠标移动控制视角。按键布局可在下方编辑方案，并按应用分别指定方案。检测到物理键盘接入时自动隐藏。需要“显示在其他应用上层”权限。</string>
 
     <string name="hint">用法：开启总开关并添加目标应用，授予 Root 权限并在系统设置中启用本应用的无障碍服务。进入目标应用后会自动独占物理键盘/鼠标并转发；离开目标应用、关闭屏幕或点击通知栏“停止”即可归还。应急退出：同时按住 音量加 + 音量减。\n\nLSPosed 增强：在 LSPosed 管理器中启用本模块（同一 APK）并重启；模块会读取 /data/adb/direct_input/config.json，在目标应用位于前台时放行按键给应用，屏蔽系统按键拦截。\n\n请先在设置中为「键鼠直通」授予 Root（Magisk / KernelSU / APatch）。</string>
 
@@ -77,4 +107,5 @@
     <string name="invalid_package">包名无效</string>
     <string name="app_not_found">未找到已安装应用，仍可手动输入包名</string>
     <string name="pick_app">选择应用</string>
+    <string name="layout_per_app">布局</string>
 </resources>

@@ -42,6 +42,12 @@
             android:label="@string/about_open"
             android:theme="@android:style/Theme.Material.Light.NoActionBar" />
 
+        <activity
+            android:name=".LayoutEditorActivity"
+            android:exported="false"
+            android:label="@string/layout_title"
+            android:theme="@android:style/Theme.Material.Light.NoActionBar" />
+
         <service
             android:name=".DirectInputService"
             android:exported="false"

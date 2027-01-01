@@ -52,7 +52,7 @@ final class RootInputSession {
     private Listener listener;
 
     boolean start(Context context, boolean filterSystemKeys, boolean gamepadMode,
-                  Listener listener) {
+                  boolean allowOverlay, Listener listener) {
         if (process != null)
             return true;
         this.listener = listener;
@@ -68,6 +68,8 @@ final class RootInputSession {
             cmd.append(" --gamepad");
             cmd.append(" --mapping ").append(Su.quote(Prefs.MAPPING_PATH));
         }
+        if (allowOverlay)
+            cmd.append(" --overlay");
 
         try {
             process = new ProcessBuilder("su", "-c", cmd.toString())
