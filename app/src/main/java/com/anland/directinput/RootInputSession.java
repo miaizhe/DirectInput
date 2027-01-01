@@ -42,7 +42,9 @@ final class RootInputSession {
     private final Handler main = new Handler(Looper.getMainLooper());
     private final AtomicBoolean finished = new AtomicBoolean(false);
 
+    private final Object writeLock = new Object();
     private Process process;
+    private OutputStream helperIn;
     private volatile boolean stopping;
     private Thread reader;
     private Thread heartbeat;
@@ -78,6 +80,7 @@ final class RootInputSession {
         }
 
         final Process p = process;
+        helperIn = p.getOutputStream();
         reader = new Thread(() -> readLoop(p), "direct-input-helper-out");
         reader.setDaemon(true);
         reader.start();
@@ -86,6 +89,30 @@ final class RootInputSession {
         heartbeat.setDaemon(true);
         heartbeat.start();
         return true;
+    }
+
+    private boolean sendLine(String line) {
+        synchronized (writeLock) {
+            if (helperIn == null || stopping || process == null || !process.isAlive())
+                return false;
+            try {
+                helperIn.write((line + "\n").getBytes(StandardCharsets.US_ASCII));
+                helperIn.flush();
+                return true;
+            } catch (IOException e) {
+                return false;
+            }
+        }
+    }
+
+    /** Overlay button: action ID from MappingStore (1..20), pressed or released. */
+    void sendOverlayAction(int action, boolean pressed) {
+        sendLine("O " + action + " " + (pressed ? 1 : 0));
+    }
+
+    /** Overlay analog sticks, values in [-32768, 32767]; 0 returns to center. */
+    void sendOverlaySticks(int lx, int ly, int rx, int ry) {
+        sendLine("S " + lx + " " + ly + " " + rx + " " + ry);
     }
 
     private void readLoop(Process p) {
@@ -119,8 +146,6 @@ final class RootInputSession {
     }
 
     private void heartbeatLoop(Process p) {
-        OutputStream out = p.getOutputStream();
-        byte[] beat = {0x01};
         while (!stopping && p.isAlive()) {
             try {
                 Thread.sleep(HEARTBEAT_MS);
@@ -129,12 +154,8 @@ final class RootInputSession {
             }
             if (stopping || !p.isAlive())
                 return;
-            try {
-                out.write(beat);
-                out.flush();
-            } catch (IOException e) {
+            if (!sendLine("H"))
                 return;
-            }
         }
     }
 
@@ -154,9 +175,13 @@ final class RootInputSession {
             return;
         stopping = true;
         final Process p = process;
-        try {
-            p.getOutputStream().close();
-        } catch (IOException ignored) {
+        synchronized (writeLock) {
+            try {
+                if (helperIn != null)
+                    helperIn.close();
+            } catch (IOException ignored) {
+            }
+            helperIn = null;
         }
         Thread cleanup = new Thread(() -> {
             try {

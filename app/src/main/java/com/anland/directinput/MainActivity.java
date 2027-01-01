@@ -14,6 +14,7 @@ import android.content.pm.ResolveInfo;
 import android.graphics.Typeface;
 import android.os.Build;
 import android.os.Bundle;
+import android.net.Uri;
 import android.provider.Settings;
 import android.view.Gravity;
 import android.view.accessibility.AccessibilityManager;
@@ -46,6 +47,7 @@ public class MainActivity extends Activity {
     private Switch lspSwitch;
     private Switch blockSwitch;
     private Switch gamepadSwitch;
+    private Switch overlaySwitch;
     private TextView statusView;
     private TextView stateView;
     private LinearLayout targetsContainer;
@@ -147,6 +149,14 @@ public class MainActivity extends Activity {
         editMapping.setOnClickListener(v -> startActivity(
                 new Intent(this, MappingActivity.class)));
         root.addView(editMapping, new LinearLayout.LayoutParams(-1, -2));
+        overlaySwitch = addSwitch(root, R.string.overlay_switch,
+                () -> prefs.setOverlayEnabled(overlaySwitch.isChecked()));
+        TextView overlayHint = new TextView(this);
+        overlayHint.setText(R.string.overlay_hint);
+        overlayHint.setTextSize(12);
+        overlayHint.setPadding(dp(6), 0, dp(6), dp(8));
+        overlayHint.setLineSpacing(dp(2), 1f);
+        root.addView(overlayHint);
 
         LinearLayout statusButtons = new LinearLayout(this);
         statusButtons.setOrientation(LinearLayout.HORIZONTAL);
@@ -160,6 +170,17 @@ public class MainActivity extends Activity {
         checkRoot.setOnClickListener(v -> checkStatusAsync());
         statusButtons.addView(checkRoot, new LinearLayout.LayoutParams(0, -2, 1f));
         root.addView(statusButtons);
+        Button overlayPermission = new Button(this);
+        overlayPermission.setText(R.string.open_overlay_permission);
+        overlayPermission.setOnClickListener(v -> {
+            try {
+                startActivity(new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                        Uri.parse("package:" + getPackageName())));
+            } catch (Exception e) {
+                startActivity(new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION));
+            }
+        });
+        root.addView(overlayPermission, new LinearLayout.LayoutParams(-1, -2));
 
         TextView targetsTitle = new TextView(this);
         targetsTitle.setText(R.string.targets_title);
@@ -230,6 +251,7 @@ public class MainActivity extends Activity {
         lspSwitch.setChecked(prefs.lspEnabled());
         blockSwitch.setChecked(prefs.blockSystemKeys());
         gamepadSwitch.setChecked(prefs.gamepadMode());
+        overlaySwitch.setChecked(prefs.overlayEnabled());
         updating = false;
     }
 
@@ -390,8 +412,10 @@ public class MainActivity extends Activity {
             return;
         String checking = getString(R.string.status_checking);
         String state = DirectInputController.get(this).stateText(this);
-        statusView.setText(getString(R.string.status_template, checking, checking, checking, state));
+        statusView.setText(getString(R.string.status_template,
+                checking, checking, checking, checking, state));
         final boolean acc = isAccessibilityEnabled();
+        final boolean overlayOk = Settings.canDrawOverlays(this);
         new Thread(() -> {
             Su.Result root = Su.run("id -u", 3000);
             boolean rootOk = root.ok() && "0".equals(root.output.trim());
@@ -400,11 +424,12 @@ public class MainActivity extends Activity {
             final String rootText = getString(rootOk ? R.string.status_yes : R.string.status_no);
             final String accText = getString(acc ? R.string.status_yes : R.string.status_no);
             final String lspText = getString(lspAlive ? R.string.status_yes : R.string.status_no);
+            final String overlayText = getString(overlayOk ? R.string.status_yes : R.string.status_no);
             runOnUiThread(() -> {
                 if (!isFinishing() && statusView != null) {
                     String stateNow = DirectInputController.get(MainActivity.this).stateText(MainActivity.this);
                     statusView.setText(getString(R.string.status_template,
-                            rootText, accText, lspText, stateNow));
+                            rootText, accText, lspText, overlayText, stateNow));
                 }
             });
         }, "direct-input-status").start();

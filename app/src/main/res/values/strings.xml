@@ -39,12 +39,15 @@
     <string name="no_targets">尚未添加目标应用</string>
 
     <string name="open_accessibility">打开无障碍设置</string>
+    <string name="open_overlay_permission">授权悬浮窗权限</string>
     <string name="publish_config">重新发布配置到 Root / LSPosed</string>
     <string name="check_root">检测 Root</string>
+    <string name="overlay_switch">无物理键盘时显示屏幕虚拟手柄</string>
+    <string name="overlay_hint">开启后，在游戏/目标应用上会悬浮显示虚拟手柄：左侧摇杆移动、右侧摇杆控制视角，以及 A/B/X/Y/LB/RB/LT/RT/Start/Select/R3 和十字键，可直接点击或拖动屏幕操作。检测到物理键盘接入时自动隐藏。需要“显示在其他应用上层”权限。</string>
 
     <string name="hint">用法：开启总开关并添加目标应用，授予 Root 权限并在系统设置中启用本应用的无障碍服务。进入目标应用后会自动独占物理键盘/鼠标并转发；离开目标应用、关闭屏幕或点击通知栏“停止”即可归还。应急退出：同时按住 音量加 + 音量减。\n\nLSPosed 增强：在 LSPosed 管理器中启用本模块（同一 APK）并重启；模块会读取 /data/adb/direct_input/config.json，在目标应用位于前台时放行按键给应用，屏蔽系统按键拦截。\n\n请先在设置中为「键鼠直通」授予 Root（Magisk / KernelSU / APatch）。</string>
 
-    <string name="status_template">Root：%1$s\n无障碍服务：%2$s\nLSPosed 模块：%3$s\n当前状态：%4$s</string>
+    <string name="status_template">Root：%1$s\n无障碍服务：%2$s\nLSPosed 模块：%3$s\n悬浮窗权限：%4$s\n当前状态：%5$s</string>
     <string name="status_yes">可用</string>
     <string name="status_no">未就绪</string>
     <string name="status_checking">检测中…</string>

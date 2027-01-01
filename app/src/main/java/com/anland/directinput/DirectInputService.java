@@ -10,9 +10,15 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
 import android.content.pm.ServiceInfo;
+import android.content.res.Configuration;
+import android.hardware.input.InputManager;
 import android.os.Build;
+import android.os.Handler;
 import android.os.IBinder;
+import android.os.Looper;
+import android.provider.Settings;
 import android.util.Log;
+import android.view.InputDevice;
 
 /**
  * Foreground service that keeps the root input helper alive while a configured
@@ -45,6 +51,7 @@ public class DirectInputService extends Service {
             String target = activeTarget;
             activeTarget = null;
             stopSessionInternal(false);
+            updateOverlayVisibility();
             DirectInputController.get(getApplicationContext())
                     .onServiceEvent(target, "idle", reason);
             stopForeground(STOP_FOREGROUND_REMOVE);
@@ -52,8 +59,44 @@ public class DirectInputService extends Service {
         }
     };
 
+    private final VirtualGamepadOverlay.Sink overlaySink = new VirtualGamepadOverlay.Sink() {
+        @Override
+        public void sendAction(int action, boolean pressed) {
+            RootInputSession current = session;
+            if (current != null && current.isRunning())
+                current.sendOverlayAction(action, pressed);
+        }
+
+        @Override
+        public void sendSticks(int lx, int ly, int rx, int ry) {
+            RootInputSession current = session;
+            if (current != null && current.isRunning())
+                current.sendOverlaySticks(lx, ly, rx, ry);
+        }
+    };
+
+    private final InputManager.InputDeviceListener inputDeviceListener =
+            new InputManager.InputDeviceListener() {
+                @Override
+                public void onInputDeviceAdded(int deviceId) {
+                    updateOverlayVisibility();
+                }
+
+                @Override
+                public void onInputDeviceRemoved(int deviceId) {
+                    updateOverlayVisibility();
+                }
+
+                @Override
+                public void onInputDeviceChanged(int deviceId) {
+                    updateOverlayVisibility();
+                }
+            };
+
     private RootInputSession session;
     private String activeTarget;
+    private InputManager inputManager;
+    private VirtualGamepadOverlay overlay;
 
     private final BroadcastReceiver screenOffReceiver = new BroadcastReceiver() {
         @Override
@@ -63,6 +106,7 @@ public class DirectInputService extends Service {
                 String target = activeTarget;
                 activeTarget = null;
                 stopSessionInternal(true);
+                updateOverlayVisibility();
                 DirectInputController.get(getApplicationContext())
                         .onServiceEvent(target, "idle", "screen_off");
                 stopForeground(STOP_FOREGROUND_REMOVE);
@@ -75,11 +119,57 @@ public class DirectInputService extends Service {
     public void onCreate() {
         super.onCreate();
         createChannel();
+        inputManager = getSystemService(InputManager.class);
+        if (inputManager != null) {
+            inputManager.registerInputDeviceListener(inputDeviceListener,
+                    new Handler(Looper.getMainLooper()));
+        }
         IntentFilter filter = new IntentFilter(Intent.ACTION_SCREEN_OFF);
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU)
             registerReceiver(screenOffReceiver, filter, Context.RECEIVER_NOT_EXPORTED);
         else
             registerReceiver(screenOffReceiver, filter);
+    }
+
+    private boolean hasPhysicalKeyboard() {
+        if (inputManager == null)
+            return false;
+        for (int id : inputManager.getInputDeviceIds()) {
+            InputDevice device = inputManager.getInputDevice(id);
+            if (device == null || device.isVirtual())
+                continue;
+            if ((device.getSources() & InputDevice.SOURCE_KEYBOARD) == 0)
+                continue;
+            if (device.getKeyboardType() == InputDevice.KEYBOARD_TYPE_ALPHABETIC)
+                return true;
+        }
+        return false;
+    }
+
+    private void updateOverlayVisibility() {
+        Prefs prefs = new Prefs(this);
+        boolean want = activeTarget != null
+                && prefs.enabled()
+                && prefs.rootEnabled()
+                && prefs.gamepadMode()
+                && prefs.overlayEnabled()
+                && Settings.canDrawOverlays(this)
+                && !hasPhysicalKeyboard();
+        if (want) {
+            if (overlay == null)
+                overlay = new VirtualGamepadOverlay(this, overlaySink);
+            if (!overlay.isShown())
+                overlay.show();
+        } else if (overlay != null && overlay.isShown()) {
+            overlay.hide();
+        }
+    }
+
+    @Override
+    public void onConfigurationChanged(Configuration newConfig) {
+        super.onConfigurationChanged(newConfig);
+        if (overlay != null && overlay.isShown())
+            overlay.refreshLayout();
     }
 
     @Override
@@ -89,6 +179,7 @@ public class DirectInputService extends Service {
             String target = activeTarget;
             activeTarget = null;
             stopSessionInternal(true);
+            updateOverlayVisibility();
             DirectInputController.get(getApplicationContext())
                     .onServiceEvent(target, "idle", "user_stopped");
             stopForeground(STOP_FOREGROUND_REMOVE);
@@ -135,6 +226,7 @@ public class DirectInputService extends Service {
                 DirectInputController.get(getApplicationContext())
                         .onServiceEvent(target, "active", "lsp");
             }
+            updateOverlayVisibility();
         }
         return START_NOT_STICKY;
     }
@@ -149,6 +241,16 @@ public class DirectInputService extends Service {
     @Override
     public void onDestroy() {
         activeTarget = null;
+        if (inputManager != null) {
+            try {
+                inputManager.unregisterInputDeviceListener(inputDeviceListener);
+            } catch (Exception ignored) {
+            }
+        }
+        if (overlay != null) {
+            overlay.hide();
+            overlay = null;
+        }
         try {
             unregisterReceiver(screenOffReceiver);
         } catch (IllegalArgumentException ignored) {
