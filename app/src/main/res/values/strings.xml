@@ -116,4 +116,16 @@
     <string name="app_not_found">未找到已安装应用，仍可手动输入包名</string>
     <string name="pick_app">选择应用</string>
     <string name="layout_per_app">布局</string>
+    <string name="section_status">运行状态</string>
+    <string name="section_basic">基础设置</string>
+    <string name="section_overlay">屏幕虚拟手柄</string>
+    <string name="section_other">其他</string>
+    <string name="back">返回</string>
+    <string name="search_apps_hint">搜索应用名称或包名</string>
+    <string name="no_matching_apps">没有匹配的应用</string>
+    <string name="layout_scheme_title">布局方案</string>
+    <string name="layout_label_title">按键显示文字</string>
+    <string name="layout_function_title">功能</string>
+    <string name="layout_default_marked">当前设为默认方案</string>
+    <string name="layout_app_assigned">已为该应用指定</string>
 </resources>

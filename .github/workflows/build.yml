@@ -24,7 +24,7 @@ jobs:
       - name: Setup Android SDK, NDK and CMake
         uses: android-actions/setup-android@v4
         with:
-          packages: "platform-tools platforms;android-36 build-tools;34.0.0 ndk;29.0.13113456 cmake;3.22.1"
+          packages: "platform-tools platforms;android-36 build-tools;35.0.0 ndk;29.0.13113456 cmake;3.22.1"
           accept-android-sdk-licenses: true
 
       - name: Decode release signing keystore

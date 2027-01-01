@@ -6,6 +6,7 @@
 
 ## 功能
 
+- 界面使用 **Miuix**（Compose Multiplatform 风格）重写，提供卡片式设置页、顶部栏、开关、单选、下拉框与对话框。
 - 在应用内维护目标应用列表（可从已安装应用选择，也可手动输入包名），可添加多个。
 - 通过无障碍服务监听前台应用切换：
   - 进入目标应用：自动接管物理键盘/鼠标；
@@ -87,7 +88,11 @@ DirectInput/
 │   ├── AndroidManifest.xml          # 普通应用 + LSPosed 模块（同一 APK）
 │   ├── assets/xposed_init           # LSPosed 入口类
 │   ├── java/com/anland/directinput/
-│   │   ├── MainActivity.java        # 配置界面：目标应用、开关、状态
+│   │   ├── MainActivity.kt          # Miuix 配置界面：目标应用、开关、状态
+│   │   ├── MappingActivity.kt       # Miuix 虚拟按键映射编辑界面
+│   │   ├── LayoutEditorActivity.kt  # Miuix 屏幕按键布局方案编辑界面
+│   │   ├── AboutActivity.kt         # Miuix 关于 / 声明页面
+│   │   ├── MiuixUi.kt               # Miuix 主题与顶部栏公共组件
 │   │   ├── Prefs.java               # 偏好设置 + 发布 config.json 给 LSPosed
 │   │   ├── Su.java                  # 有界 root 命令执行
 │   │   ├── RootInputSession.java    # 启动/心跳/停止 root helper
@@ -138,6 +143,7 @@ DirectInput/
 `versionCode` 由 git 提交数量自动生成，`versionName` 带当前短提交哈希，保证每次构建版本号递增。
 
 `app/build.gradle` 中：
+- 使用 Kotlin 2.3.20 + Compose 编译器插件，并引入 `top.yukonga.miuix.kmp:miuix-android:0.8.8` 与 `miuix-icons-android:0.8.8` 作为界面库；
 - `useLegacyPackaging = true` 让 Android 把 `libinputdirect.so` 解压为可执行文件，`su -c` 才能直接运行；
 - `compileOnly 'de.robv.android.xposed:api:82'` 仅编译期引用 Xposed API。
 

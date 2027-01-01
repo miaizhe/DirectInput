@@ -1,5 +1,7 @@
 plugins {
     id 'com.android.application'
+    id 'org.jetbrains.kotlin.android'
+    id 'org.jetbrains.kotlin.plugin.compose'
 }
 
 def gitOutput = { List<String> cmd, String fallback ->
@@ -63,6 +65,10 @@ android {
         targetCompatibility JavaVersion.VERSION_17
     }
 
+    buildFeatures {
+        compose true
+    }
+
     // The bundled root helper is a real ELF executable. Keeping it named
     // lib*.so makes Android extract it with execute permission into
     // nativeLibraryDir so `su -c` can launch it directly.
@@ -73,7 +79,17 @@ android {
     }
 }
 
+kotlin {
+    compilerOptions {
+        jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17)
+    }
+}
+
 dependencies {
+    implementation 'androidx.activity:activity-compose:1.10.1'
+    implementation 'top.yukonga.miuix.kmp:miuix-android:0.8.8'
+    implementation 'top.yukonga.miuix.kmp:miuix-icons-android:0.8.8'
+
     compileOnly 'de.robv.android.xposed:api:82'
     testImplementation 'junit:junit:4.13.2'
 }
