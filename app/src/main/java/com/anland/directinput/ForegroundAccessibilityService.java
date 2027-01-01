@@ -40,11 +40,12 @@ public class ForegroundAccessibilityService extends AccessibilityService {
         String pkg = pkgSeq.toString();
         if (pkg.isEmpty())
             return;
-        // Ignore the status bar and the soft keyboard: they appear above a
-        // target app without meaning the user left it. Our own settings UI is
-        // NOT ignored: opening DirectInput must stop taking input away from
-        // the previous target.
-        if ("com.android.systemui".equals(pkg))
+        // Ignore the status bar, the soft keyboard and our own package: our
+        // overlay button windows also generate window events with this app's
+        // package name, and must not be mistaken for "the user left the game".
+        // Real settings activities explicitly notify the controller in their
+        // own onResume() instead.
+        if (pkg.equals(getPackageName()) || "com.android.systemui".equals(pkg))
             return;
         refreshDefaultIme();
         if (defaultIme != null && defaultIme.startsWith(pkg + "/"))

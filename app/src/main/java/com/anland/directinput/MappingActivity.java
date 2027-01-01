@@ -30,6 +30,12 @@ public class MappingActivity extends Activity {
         rebuildList();
     }
 
+    @Override
+    protected void onResume() {
+        super.onResume();
+        DirectInputController.get(this).onForegroundPackage(getPackageName());
+    }
+
     private int dp(int value) {
         return Math.round(value * getResources().getDisplayMetrics().density);
     }

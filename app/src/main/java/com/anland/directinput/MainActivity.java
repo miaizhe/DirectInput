@@ -70,6 +70,9 @@ public class MainActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
+        // Opening the settings UI means the user left the target app: stop any
+        // active takeover and release the helper/overlay.
+        DirectInputController.get(this).onForegroundPackage(getPackageName());
         bindPrefs();
         refreshTargets();
         refreshState();
